@@ -1,0 +1,4 @@
+timestamp,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20260706_0134,reflect,round-trip,8582,5,10,210.3,189.7,261.2,40806
+20260706_0134,serialize,schema-cold,1,5,10,0.0,0.0,0.0,26183
+20260706_0134,serialize,schema-warm,1,5,10,0.0,0.0,0.0,8333333

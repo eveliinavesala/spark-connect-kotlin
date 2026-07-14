@@ -1,0 +1,13 @@
+timestamp,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20260705_1812,arrow,round-trip,8582,5,10,5785.4,5608.7,6038.6,1483
+20260705_1812,reflect+schema,hardcoded-schema round-trip,8582,5,10,234.4,213.1,268.2,36610
+20260705_1812,reflect,encode-only,8582,5,10,31.4,30.2,66.9,273439
+20260705_1812,reflect,schema-cold,1,5,10,0.0,0.0,0.0,122324
+20260705_1812,reflect,schema-warm,1,5,10,0.0,0.0,0.0,11111111
+20260705_1812,serialize,round-trip,8582,5,10,135.9,111.0,158.0,63151
+20260705_1812,serialize+schema,hardcoded-schema round-trip,8582,5,10,132.6,116.0,177.8,64742
+20260705_1812,raw-baseline,round-trip,8582,5,10,110.5,94.6,141.2,77700
+20260705_1812,serialize,decode-only,8582,5,10,65.0,47.1,128.1,132119
+20260705_1812,reflect,round-trip,8582,5,10,204.0,188.2,248.0,42063
+20260705_1812,serialize,schema-cold,1,5,10,0.1,0.1,0.1,14034
+20260705_1812,serialize,schema-warm,1,5,10,0.0,0.0,0.0,9090909

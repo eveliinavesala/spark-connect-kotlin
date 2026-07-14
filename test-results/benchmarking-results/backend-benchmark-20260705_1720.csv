@@ -1,0 +1,3 @@
+timestamp,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20260705_1720,arrow,round-trip,8582,5,10,5677.9,5601.7,5956.0,1511
+20260705_1720,reflect+schema,hardcoded-schema round-trip,8582,5,10,212.1,189.6,257.8,40466

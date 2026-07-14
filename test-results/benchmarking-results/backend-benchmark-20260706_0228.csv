@@ -1,0 +1,16 @@
+timestamp,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20260706_0228,serialize,encode-only,8582,5,10,31.4,25.9,53.1,273119
+20260706_0228,arrow,decode-only,8582,5,10,94.1,81.6,191.1,91221
+20260706_0228,arrow,encode-only,8582,5,10,13.6,11.1,32.2,629345
+20260706_0228,serialize,schema-recompute,1,5,10,0.0,0.0,0.0,838926
+20260706_0228,reflect,decode-only,8582,5,10,181.7,133.2,231.7,47235
+20260706_0228,arrow,round-trip,8582,5,10,104.4,88.9,136.4,82169
+20260706_0228,reflect+schema,hardcoded-schema round-trip,8582,5,10,244.7,217.7,324.1,35068
+20260706_0228,reflect,encode-only,8582,5,10,49.9,33.9,72.5,172129
+20260706_0228,arrow-sequence,decode-only,8582,5,10,59.3,39.6,88.7,144616
+20260706_0228,reflect,schema-cold,1,5,10,0.0,0.0,0.0,100623
+20260706_0228,reflect,schema-warm,1,5,10,0.0,0.0,0.0,16666666
+20260706_0228,serialize,round-trip,8582,5,10,152.6,120.3,179.0,56250
+20260706_0228,serialize+schema,hardcoded-schema round-trip,8582,5,10,128.7,111.5,183.2,66671
+20260706_0228,raw-baseline,round-trip,8582,5,10,114.9,100.6,129.5,74722
+20260706_0228,serialize,decode-only,8582,5,10,76.6,63.5,197.5,112004

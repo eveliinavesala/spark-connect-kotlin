@@ -1,0 +1,5 @@
+timestamp,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20260705_1810,arrow,decode-only,8582,5,10,5649.8,5510.3,6838.6,1518
+20260705_1810,arrow,encode-only,8582,5,10,20.9,18.5,28.2,410675
+20260705_1810,serialize,schema-recompute,1,5,10,0.0,0.0,0.0,1677852
+20260705_1810,reflect,decode-only,8582,5,10,130.6,123.4,203.9,65728
