@@ -209,9 +209,58 @@ pre-existing code, verified today, not new fixes).
 | 2026-12-20 | N10 VERIFIED-SAFE (no change) | — | code read `ArrowSchemaBuilder.kt:113–119` | Recursion guard already removes in-progress entry in `finally` |
 | 2026-12-20 | **N11 FIXED (F6)** | `45901d8` | `NestedSealedMissingChildTest` (pure unit): missing `label` child decodes via Kotlin default | Nested sealed reader now has the `callBy` slow path |
 | 2026-12-20 | **N1 FIXED (F9)** | `c65f140` | `ArrowStreamCancellationTest`: post-close iteration starts a fresh execution | Semantics documented on `CloseableSequence` KDoc |
+| 2026-12-20 | First-run sensitivity explained (research, not a fix) | `b3d4148` | `TypeOrderEffectTest` + same-type control + `GcPressureNoiseOddityTest` | Position-1 penalty is type-switching/JIT inline-cache pollution, not GC (`gcCountDelta=0`), not warmup. Motivates RQ-REFLECT (§6) |
 
 ---
 
-## 6. What this agenda deliberately does not cover
+## 6. Research question: remove reflection from the arrow hot path
+
+Motivation: benchmarks are highly sensitive to which backend runs first. The 2026-12-20
+investigation (`TypeOrderEffectTest`, `GcPressureNoiseOddityTest`; CSVs `type-order-effect-20261220_1740`,
+`position-effect-samewype-20261220_1740`, `gc-pressure-20261220_1740`) established:
+
+- Position-1 penalty is real for every backend even fully warmed (reflect 326ns vs 251/250ns;
+  arrow 265ns vs 220/200ns at positions 2/3).
+- With the SAME type at every position the penalty disappears (arrow 200/201/200ns) → the effect is
+  **type-switching / JIT inline-cache pollution**, not structural, not GC (`gcCountDelta=0`).
+- Per-row reflective call sites (kotlin-reflect `KFunction.call`, `KProperty1.call`) are exactly the
+  megamorphic sites most sensitive to this pollution.
+
+### Reflection inventory (verified 2026-12-20)
+- **Per row**: `KFunction.call(*args)` on constructors (decode fast path, `ArrowDecoder.kt:188–195`;
+  nested struct/sealed readers); `callBy(map)` on slow paths; `KProperty1.call(obj)` getters on encode
+  (`ArrowEncoder.kt:184–187`, `ArrowFieldWriter.kt` struct/sealed writers); value-class constructor call.
+- **Per batch**: field-reader resolution (not cached by KType); sealed leaf constructor resolution.
+- **Per type**: `decoderCache`/`encoderFieldCache` (fine).
+- Scalar readers/writers have no per-row reflection.
+
+### Options (assessed for this codebase)
+| Option | Verdict |
+|---|---|
+| **LambdaMetafactory-generated lambdas** | **Best fit.** Direct monomorphic calls for constructors/getters; JDK-only; per-type generated classes JIT independently (less order sensitivity). Keep `callBy` fallback for defaults; value classes need `box-impl`/`unbox-impl` adapters (javap-verify, don't assume ABI). |
+| **MethodHandle + asSpreader** | Good decode-constructor fast path; simpler than LambdaMetafactory; same default/value-class limits. |
+| **`Constructor.newInstance`** | Cheapest experiment; isolates kotlin-reflect overhead from JVM reflection. Control arm. |
+| Runtime ASM/ByteBuddy | Overkill until LambdaMetafactory measurements show residual boxing cost. |
+| KSP codegen | Not transparent for library `reified T`; consumer build opt-in; defaults/schema-drift hard. Not first. |
+| kotlinx.serialization descriptors | No constructor/getter exposure; would require `@Serializable` API change. Not a drop-in. |
+
+### Experiment plan (RQ-REFLECT)
+1. JMH microbenchmark outside Spark: strategies {direct, current KFunction.call, Constructor.newInstance,
+   MethodHandle/asSpreader, LambdaMetafactory} × shapes {2-field, 15-field, nullable-heavy, nested struct,
+   value class, sealed leaf, callBy slow path}. `-prof gc`; separate JVM forks per strategy.
+2. Measure cold first-use separately (resolution + first 1k rows) from steady state.
+3. javap-verify value-class `box-impl`/`unbox-impl`/constructor signatures on the actual test classes.
+4. Integrate winner behind fallbacks (javaGetter missing, non-public lookup failure, unverified value class).
+5. Correctness gates: `ArrowCoverageTest`, `ArrowStructTest`, `MissingColumnToleranceTest`,
+   `NestedSealedMissingChildTest`, `DecodeValidationTest`, `Sealed*Test`, `ProvidedSchemaTest`.
+6. Throughput: `BackendBenchmarkTest`/`MultiScaleBenchmarkTest` at 8k/50k, fresh JVM per backend, ≥3 repeats;
+   commit CSVs; watch small-dataset regressions from per-type generation.
+
+Success: all correctness suites green; measurable construction-cost reduction; no metaspace growth beyond
+the existing per-KType caches; reduced position-1 sensitivity in `TypeOrderEffectTest`.
+
+---
+
+## 7. What this agenda deliberately does not cover
 - `spark.kotlin.reflect`/`serialization` (thesis backends): baselines only.
 - ML-specific silent-correctness work: `ml-research.md` (but note N2's fix pattern is shared with ML O1).
