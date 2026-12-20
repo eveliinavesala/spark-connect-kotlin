@@ -305,6 +305,36 @@ the existing per-KType caches; reduced position-1 sensitivity in `TypeOrderEffec
 
 ---
 
-## 7. What this agenda deliberately does not cover
+## 7. Batch-level invocation specialization (2026-12-20 design discussion)
+
+Prompted by the review suggestion ("resolve the constructor factory and missing-parameter strategy
+once per batch, then use a fixed invocation path for every row").
+
+**Already implemented** (pre-existing design, not new):
+- `resolveRowDecoder` runs once per batch; the fast/slow-path choice (`hasMissingOptionals`) is
+  already hoisted out of the row loop — two distinct closures returned per batch, not a per-row branch.
+- Missing-column errors fire once per batch, naming the column.
+- Top-level sealed decode resolves leaf constructors/readers per batch.
+
+**Remaining per-row costs that ARE constant within a batch (the real remaining lever):**
+1. **Null checks.** Every reader calls `vector.isNull(index)` per cell even when the column has zero
+   nulls. Arrow exposes `nullCount` at batch level for free → specialize readers into null-free vs
+   null-aware variants per batch per column. For dense numeric batches this removes a branch + virtual
+   call per cell. Likely the largest remaining batch-level win.
+2. **`readChecked` wrapper** — fold into the same two variants.
+3. **`callBy` slow path** — the present/missing parameter set is constant per batch; precompute the
+   argument-map skeleton (or the synthetic default-constructor mask) once per batch instead of
+   rebuilding per row.
+4. Nested struct/sealed readers now reuse positional arrays (F4) — keep consistent.
+
+**Relationship to LMF**: orthogonal and composable. LMF removes invocation cost; batch specialization
+removes per-row branching AROUND the invocation. Do these first (zero-risk, semantics-preserving),
+then re-measure — the remaining overhead LMF would address may shrink accordingly.
+
+**Explicitly not doing**: whole-batch bytecode generation (ASM "decode this schema" classes) — large
+complexity for marginal gain over the above, and it forfeits Kotlin semantics (null checks, defaults,
+error messages) that the current design gets for free.
+
+## 8. What this agenda deliberately does not cover
 - `spark.kotlin.reflect`/`serialization` (thesis backends): baselines only.
 - ML-specific silent-correctness work: `ml-research.md` (but note N2's fix pattern is shared with ML O1).

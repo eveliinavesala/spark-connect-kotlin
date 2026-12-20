@@ -176,4 +176,35 @@ what the JVM can do. The gap splits into a Kotlin-wrapper part (recoverable chea
 5. Throughput validation across the three consumption modes (eager `toList`, lazy full drain,
    lazy partial) — they share call cost but differ in JIT warmup and cold-start economics.
 
+---
+
+## 5. The erased-SAM question (production generalization)
+
+The benchmark's typed SAMs (`TwoArgFactory`, `Wide15Factory`, `Nullable8Factory`) are per-shape —
+production cannot hand-write one interface per user class. The production design space:
+
+**Design A — fully generic erased SAM**: `fun interface FactoryN { fun make(a: Any?, ..., n: Any?): Any }`.
+The generated lambda must unbox to primitives; LMF `asType` adaptation would run per call, which is
+exactly the cost this strategy exists to avoid. Must be measured, not assumed.
+
+**Design B — erased SAM per arity (bounded specialization)**: ~15 interfaces
+(`Factory1..Factory15`), all `(Any?, …) -> Any`. LMF generates:
+```java
+// samType:        (Object, Object)Object     (erased SAM signature)
+// instantiated:   (int, String)Object        (actual constructor signature)
+public Object make(Object a, Object b) {
+    return new Simple2((Integer) a, (String) b);   // LMF inserts casts/unboxing in generated code
+}
+```
+The generated body differs from the typed SAM only by `(Integer) a`-style casts — cheap after JIT.
+No reflection runs at call time. This is the design most likely to preserve the typed-LMF win while
+being fully general.
+
+**Constraints already measured** (in harness comments): LMF implMethod must be a DIRECT handle (no
+`asSpreader`); getters need concrete receiver types (no Object receiver covariance).
+
+**Decision rule**: if erased-SAM lands within ~10% of typed-LMF, production = erased SAM per arity +
+`FactoryCache` keyed by KType + permanent reflection fallback. If erased lands well behind typed,
+fall back to typed SAM per arity *and* class (still bounded interface count).
+
 No production code has been changed; this document and the JMH harness are the only artifacts.
