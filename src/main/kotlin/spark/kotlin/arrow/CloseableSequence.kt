@@ -26,6 +26,13 @@ import scala.collection.Iterator as ScalaIterator
  * Each fresh `iterator()` call re-executes the query against Spark; calling
  * both `.count()` and `.toList()` on one sequence runs the query twice. This
  * mirrors the pre-existing `sequence{}`-based behavior.
+ *
+ * **After [close].** `close()` finishes the active iterator; a later
+ * `iterator()` call starts a NEW execution (the finished iterator is not
+ * reused), consistent with the re-execution semantics above. The sequence
+ * object itself remains usable after close; only in-flight resources are
+ * released. Callers who want strict single-use semantics should simply not
+ * iterate after closing.
  */
 class CloseableSequence<T : Any>
     @PublishedApi
@@ -45,8 +52,7 @@ class CloseableSequence<T : Any>
         /** Releases the active iterator's resources, if any. Safe to call multiple times. */
         override fun close() {
             active?.close()
-        }
-    }
+        }    }
 
 /**
  * A hand-written [Iterator] replacing the previous `sequence {}` builder, so

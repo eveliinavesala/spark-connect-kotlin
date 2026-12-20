@@ -150,4 +150,31 @@ class ArrowStreamCancellationTest {
         assertEquals(listOf(1, 2, 3, 4, 5), iterator.asSequence().toList())
         assertEquals(1, stream.closeCount)
     }
+
+    @Test
+    fun `sequence close finishes the active iterator and later iteration starts a fresh execution`() {
+        var created = 0
+        val streams = mutableListOf<RecordingStream>()
+        val sequence =
+            CloseableSequence {
+                created++
+                val stream = RecordingStream(listOf(responseWith(ipcChunk(listOf(1)))))
+                streams += stream
+                TestIterator(stream)
+            }
+
+        val first = sequence.iterator()
+        assertTrue(first.hasNext())
+        sequence.close()
+        assertEquals(1, streams[0].closeCount)
+
+        // N1 contract: the sequence stays usable; a later iterator() is a NEW
+        // execution (finished iterators are never reused), and the old stream
+        // is not double-closed.
+        val second = sequence.iterator()
+        assertEquals(listOf(1), second.asSequence().toList())
+        assertEquals(2, created)
+        assertEquals(1, streams[0].closeCount)
+        assertEquals(1, streams[1].closeCount)
+    }
 }
