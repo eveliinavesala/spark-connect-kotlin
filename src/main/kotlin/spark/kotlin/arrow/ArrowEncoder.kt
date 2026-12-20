@@ -246,6 +246,7 @@ internal fun <T : Any> createDataFrameInternal(
 
     val allocator = RootAllocator(Long.MAX_VALUE)
     val (root, writers) = buildArrowRoot(mappings, allocator)
+    preSizeVectors(root, data.size)
     try {
         data.forEachIndexed { rowIndex, obj ->
             extractors.forEachIndexed { fieldIndex, extractor ->
@@ -263,5 +264,27 @@ internal fun <T : Any> createDataFrameInternal(
     } finally {
         root.close()
         allocator.close()
+    }
+}
+
+/**
+ * Pre-sizes every top-level vector for the known row count before the write
+ * loop: `setInitialCapacity(rowCount)` + `allocateNew()`. Without this, every
+ * writer's `setSafe` grows buffers by doubling — repeated realloc + copy
+ * storms across a batch. `data.size` is known up front here, so the growth
+ * path is pure waste. Variable-width vectors (VarCharVector etc.) accept the
+ * same value-count-based initial capacity.
+ *
+ * Scope is deliberately top-level only: nested child vectors (list/struct/
+ * map children) have per-row element counts that differ from the row count,
+ * so they keep their existing growth path.
+ */
+private fun preSizeVectors(
+    root: org.apache.arrow.vector.VectorSchemaRoot,
+    rowCount: Int,
+) {
+    root.fieldVectors.forEach { vector ->
+        vector.setInitialCapacity(rowCount)
+        vector.allocateNew()
     }
 }
