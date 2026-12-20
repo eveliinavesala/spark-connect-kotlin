@@ -6,6 +6,13 @@ Scope: `src/main/kotlin/spark/kotlin/arrow/` and `src/test/kotlin/spark/kotlin/a
 `Nimetön 1.odt`, `Nimetön 3.odt`, `teksti.txt`) against the current code.
 ML-specific findings live in `ml-research.md` on `feat/ml`.
 
+Status markers: **FIXED** = code verified today · **OPEN** = confirmed not done ·
+**PARTIAL** = mechanism exists but coverage is incomplete · **STALE-DOC** = the research
+document's claim was wrong about the code.
+
+Last audit: 2026-12-20 (direct read of all 9 main files + javap against
+`spark-connect-client-jvm_2.13-4.0.0.jar`).
+
 ---
 
 ## 1. Current state (verified on this branch)
@@ -20,116 +27,185 @@ Files (9 main + 16 test):
 
 | File | Role |
 |---|---|
-| `ArrowConnectBridge.kt` | Reflection-based bridge to Spark Connect client; `Dataset.plan` + `SparkSession.newDataFrame` plumbing |
-| `CloseableSequence.kt` | `Sequence<T>` that owns Arrow resources (allocator + IPC reader) and closes them on exhaustion/`close()` |
-| `ConcatenatingIpcReader.kt` | `ArrowReader` over an iterator of IPC byte chunks; schema read once, one shared `VectorSchemaRoot` |
-| `ArrowDecoder.kt` | Lazy/eager decode into Kotlin data classes; batch-level constructor caching, `call()`/`callBy` hybrid |
-| `ArrowEncoder.kt` | Kotlin → `VectorSchemaRoot` via recursive writers; `createDataFrame` entry point |
-| `ArrowSchemaBuilder.kt` | Kotlin type → Arrow `Field` + writer mapping; recursion guard |
-| `ArrowFieldWriter.kt` | One writer per (Kotlin type, Arrow vector) pair; hard casts for loud failure |
-| `ArrowFieldReader.kt` | One monomorphic reader per (vector, target) pair; safe widening on the read side |
-| `ArrowIpcWriter.kt` | `VectorSchemaRoot` → Arrow IPC `ByteString` with `ByteString.newOutput()` |
+| `ArrowConnectBridge.kt` | Direct public-accessor bridge (`SparkSession.client()`, `Dataset.plan()`); `sendRelation` via `client.execute(...)` |
+| `CloseableSequence.kt` | `Sequence<T>` owning Arrow resources; `use{}` for early termination; `ArrowDecodeIterator` |
+| `ConcatenatingIpcReader.kt` | `ArrowReader` over IPC byte chunks; shared `VectorSchemaRoot` across chunks |
+| `ArrowDecoder.kt` | Lazy decode; per-KType constructor cache; per-batch field-reader resolution; `call()`/`callBy` hybrid |
+| `ArrowEncoder.kt` | `spark.createDataFrame(list, schema?)`; per-KType field cache; flattened top-level sealed encoding |
+| `ArrowSchemaBuilder.kt` | Kotlin type → Arrow `Field` + writer; recursion guard; `applyProvidedSchema` validation |
+| `ArrowFieldWriter.kt` | One monomorphic writer per type; `RoundingMode.UNNECESSARY` for decimals |
+| `ArrowFieldReader.kt` | One monomorphic reader per (vector, target); safe widening; struct/sealed/collection readers |
+| `ArrowIpcWriter.kt` | `VectorSchemaRoot` → IPC `ByteString` via `ByteString.newOutput()` (Spark's own mechanism) |
 
 ---
 
-## 2. Error / failure-mode catalog
+## 2. Error / failure-mode catalog — verified statuses
 
-Classifies what the project's research documents identified as coding errors or risk classes,
-with their current code status where verifiable.
-
-### Correctness risks (can produce wrong data silently)
-- **C1 — Top-level sealed classes encode to empty frames.** Sealed class as `T` has no member
-  properties; schema resolves to zero columns and encoding *succeeds*. Fix (explicit zero-properties
-  guard) documented in `arrow-dataframe-memo.md`; `SealedTopLevelEncodeTest`/`DecodeTest` cover it.
-  Arrow review (`arrowapi.odt`) flagged a residual case: a sealed class whose *subclasses* share
-  property names but not types; see AR6 below.
-- **C2 — Schema parameter semantics.** `createDataFrame(data, schema)` takes only names/order from
-  the supplied `StructType`; Arrow types/nullability come from the Kotlin types, not the schema.
-  Documented as open in `arrowapi.odt`; needs a decision (honor the supplied types, or rename).
-- **C3 — Decimal precision.** `BigDecimal` is rescaled to `(38,18)` to match Spark's
-  `DecimalType.SYSTEM_DEFAULT`. `RoundingMode.HALF_UP` is silent; `UNNECESSARY` was proposed.
-  `BigDecimalRoundingTest` covers the normalization behavior but not the loudness requirement.
-- **C4 — Sealed-property name collisions.** `distinctBy { it.name }` across sealed leaf properties
-  can merge same-named fields of different types, surfacing as a mid-row `ClassCastException`.
-  `SealedEdgeCasesTest` covers the detection-at-schema-build behavior.
-- **C5 — Nullable-union semantics on sealed fields.** Recorded as a real failure; nullable union
-  handling exists and is covered by tests.
-- **C6 — Char/Enum/value-class regression.** Removing per-row value conversion broke these types
-  (they relied on pre-conversion). Fixed with dedicated writers/readers; regression tests exist.
-- **C7 — Decoder validation gaps.** Null-into-non-nullable, INT→Long widening, FLOAT→Double
-  widening, missing-column error messages naming the column — covered by `DecodeValidationTest`.
+### Correctness risks
+- **C1 — Top-level sealed class encoding.** **FIXED.** `ArrowEncoder.kt:91–146`: full flattened-union
+  encoding (union of leaf properties + non-nullable `_type`), not just a guard; zero-property sealed
+  fails at `:97`, zero-field generic path at `:168–174`. Conflict detection in `sealedLeafProperties`.
+- **C2 — Provided schema semantics.** **FIXED.** `ArrowSchemaBuilder.kt:466–549`: `applyProvidedSchema`
+  validates supplied Spark types against resolved Arrow types per field (atomic, timestamp, decimal,
+  array, map, struct), supplied nullability **wins**, unknown/missing fields rejected. Unity Catalog
+  "all-nullable" use case is honored. Tests: `ProvidedSchemaTest`.
+- **C3 — BigDecimal silent rounding.** **FIXED.** `ArrowFieldWriter.kt:181–189`: `RoundingMode.UNNECESSARY`
+  — over-scale decimals throw instead of rounding. Round-trip equality is numeric (`compareTo`), by design.
+- **C4 — Same-named sealed leaf properties with different types.** **FIXED.** Conflict detected at
+  schema build (`ArrowSchemaBuilder.kt:391–404`); `_type` name collision also rejected
+  (`ArrowEncoder.kt:100–103`). Tests: `SealedEdgeCasesTest`.
+- **C5 — Nullable-union semantics.** **FIXED.** Union columns forced nullable on encode
+  (`ArrowEncoder.kt:122–123`); non-nullable `_type` discriminator. Tests: `SealedTopLevel*Test`.
+- **C6 — Char/Enum/value-class regression.** **FIXED.** Dedicated writers/readers wired
+  (`ArrowSchemaBuilder.kt:264–276`, `ArrowFieldReader.kt:566–579`).
+- **C7 — Decode validation.** **FIXED.** Null-into-non-nullable names column/row/param
+  (`ArrowDecoder.kt:220–236`); safe widening; missing columns fail once per batch naming the column
+  (`:160–176`). Tests: `DecodeValidationTest`, `MissingColumnToleranceTest`.
 
 ### Resource / operational risks
-- **R1 — Abandoned-sequence leak.** `asSequence<T>().take(10)` / `.first()` never ran `finally` →
-  `RootAllocator` (off-heap) and the server stream leaked. `CloseableSequence` exists; whether every
-  early-termination path closes it is not fully tested.
-- **R2 — Off-heap invisibility.** Allocator bytes are invisible to heap profiling and `-Xmx` doesn't
-  bound them; OOM manifests differently. No `allocatedMemory`-assertion leak harness exists yet.
-- **R3 — gRPC / single-batch encoding.** The whole list goes into one IPC message / `ByteString`:
-  roughly doubled memory and a hard gRPC message-size ceiling. No record-batching in the encoder.
-- **R4 — Multi-chunk IPC correctness.** `ConcatenatingIpcReader`'s ordering constraint
-  (`getVectorSchemaRoot()` before `loadRecordBatch()`) is documented and fixed, but at measured data
-  volumes only *one* chunk ever arrived — the multi-chunk path is untested in vivo.
-- **R5 — Re-execution on repeated iteration.** Calling `.count()` then `.toList()` re-runs the query
-  twice; documented, not prevented (inherent to lazy sequences, must be documented in the API).
+- **R1 — Abandoned-sequence leak (Arrow side).** **PARTIAL.** `CloseableSequence` + `use{}` releases
+  allocator and reader on early exit; exhaustion auto-closes. But: only Arrow resources are released —
+  the server-side gRPC stream is NOT cancelled (see N2), and closing depends on callers using `use{}`.
+- **R2 — Leak-assertion harness.** **OPEN.** No `allocatedMemory == 0` assertions anywhere.
+- **R3 — Single-batch encoding.** **OPEN (confirmed).** `ArrowEncoder.kt:247–262`: whole list into one
+  `VectorSchemaRoot`, one IPC message; memory roughly doubled, gRPC message-size ceiling applies.
+- **R4 — Multi-chunk decode untested in vivo.** **OPEN (confirmed).** At measured scales only one chunk
+  arrives; the concatenation path is real but untested with genuinely multi-chunk streams.
+- **R5 — Re-execution on repeated iteration.** **BY DESIGN, documented.** Each fresh `iterator()`
+  re-runs the query; documented on `asSequence`/`CloseableSequence`. Keep as documented behavior.
 
 ### Compatibility / versioning
-- **V1 — `Dataset.plan` reflection.** `private[sql]` field accessed reflectively; never verified
-  whether a public `plan()` accessor exists (javap probe was suggested, not run). Same pattern that
-  worked for `SparkSession.client`. If public, the reflective lookup and its eager
-  `ExceptionInInitializerError` risk can be removed.
-- **V2 — Shaded-Arrow coupling.** Spark's client shades Arrow under `org.sparkproject.*`; this
-  project uses unshaded `org.apache.arrow` 18.1.0. Pinned versions prevent ABI drift at compile time
-  but Spark 4.x upgrades can re-break the bridge — no supported-versions matrix yet.
-- **V3 — Netty mismatch.** `netty-common` pinned 4.1.134 (CVE fix); `netty-buffer` left at 4.1.114.
-  Flagged, never revisited.
-- **V4 — JDK flags.** Arrow requires `--add-opens java.base/java.nio` on JDK 21+; not documented.
+- **V1 — `Dataset.plan` reflection.** **STALE-DOC → RESOLVED.** No reflection anywhere:
+  `ArrowConnectBridge.kt` calls `client()`/`plan()` directly. **javap-verified 2026-12-20** on
+  `spark-connect-client-jvm_2.13-4.0.0.jar`: `public org.apache.spark.connect.proto.Plan plan()` and
+  `public ...SparkConnectClient client()` both exist (Scala emits public accessors for
+  `private[sql]` constructor vals). The research doc's earlier "unverified" claim was wrong.
+- **V2 — Shaded-Arrow coupling.** **OPEN (by design, needs guard).** Unshaded Arrow 18.1.0 pinned to
+  match Spark's internal Arrow; Spark version upgrades can break the bridge. No supported-versions
+  matrix or multi-version CI yet.
+- **V3 — Netty mismatch.** **OPEN (confirmed).** `libs.versions.toml` pins `netty-common` 4.1.134 only;
+  no `netty-buffer` entry — stays at Spark's transitive version.
+- **V4 — JDK flags.** **OPEN.** `--add-opens java.base/java.nio` for JDK 21+ not documented.
 
-### Measurement correctness (benchmark harness)
-- **M1 — First-call bias** — fixed by per-type warmup; verified by `TypeOrderEffectTest`.
-- **M2 — GC misattribution** — `GcPressureNoiseOddityTest` measures GC MXBean deltas directly
-  instead of inferring GC from latency variance.
-- **M3 — Notebook reproducibility** — benchmark notebook should be pinned to one execution ID;
-  CSV artifacts under `test-results/` are committed but not CI-gated.
-
-### Cross-track items (shared with ML)
-- **X1 — `ArrowBatchDecoder` allocator-on-success-only close** (ML predict path; belongs in
-  `ml-research.md`, noted here because it touches Arrow semantics).
-- **X2 — `netty-buffer` version mismatch** (V3) affects both.
+### Measurement correctness
+- **M1 — First-call bias.** **FIXED** (per-type warmup; `TypeOrderEffectTest`).
+- **M2 — GC misattribution.** **FIXED** (MXBean deltas; `GcPressureNoiseOddityTest`).
+- **M3 — Notebook/CI reproducibility.** **OPEN.** Pin notebook execution ID; CSVs not CI-gated.
 
 ---
 
-## 3. Research agenda (Arrow track)
+## 3. New findings — direct code audit 2026-12-20
 
-Ordered by severity × cost. Each item: goal, method, exit criterion.
+Severities: **[correctness]** wrong results possible · **[memory]** off-heap/GC cost or leak ·
+**[perf]** measurable throughput cost · **[docs]** documentation wrong.
 
-| # | Topic | Why now | Method / artifact | Exit criterion |
+### N1 — `close()` does not mark the sequence finished **[correctness, minor]**
+`CloseableSequence.kt:38–46`: after `close()`, a later `iterator()` returns the same closed `active`
+iterator (benign: `hasNext()` returns false), and `active` is never nulled, so the closed iterator
+stays strongly referenced until the sequence itself is collected. Contract is implicit; tighten.
+
+### N2 — Server-side stream is never cancelled (the real leak) **[memory, high]**
+`CloseableSequence.finish()` closes Arrow resources but the response iterator from
+`client.execute(...)` was typed as plain `scala.collection.Iterator` (`ArrowConnectBridge.kt:36–39`),
+discarding closeability. A `take(10)` over a 1M-row result leaves the server job running.
+**Fix is trivial — javap-verified 2026-12-20:**
+`SparkConnectClient.execute(Plan)` returns
+`org.apache.spark.sql.connect.client.CloseableIterator<ExecutePlanResponse>`,
+an `AutoCloseable`. Change `sendRelation`'s return type, hold it in `ArrowDecodeIterator`,
+and close it in `finish()`. **Same root cause as ML's `fitFlow` cancellation issue (ML O1): one
+fix pattern covers both packages** (`sendCommand` in `ConnectClientBridge` has the same narrowing).
+
+### N3 — Arrow `MessageResult`/record-batch ownership in `ConcatenatingIpcReader` **[memory, high]**
+`ConcatenatingIpcReader.kt:53–59, 76–82`: `MessageChannelReader` per chunk, `MessageResult`s never
+closed; if `MessageResult` retains a body-buffer reference, every chunk leaks a refcounted buffer.
+Also: if `loadRecordBatch` throws mid-chunk, the freshly deserialized `ArrowRecordBatch` isn't closed.
+Verify against Arrow 18.1.0 source whether `MessageSerializer.deserializeRecordBatch` takes ownership;
+close results in `finally` regardless. This is the leak AR1's harness should catch.
+
+### N4 — Per-row `LinkedHashMap` on the `callBy` slow path **[perf, memory]**
+`ArrowDecoder.kt:198` allocates a fresh map per row; `SealedDecodeIterator` (`:297`) and
+`StructFieldValueReader` (`ArrowFieldReader.kt:384–388`) too. **`arrow-dataframe-memo.md` claims the
+map is "reused and cleared per row" — STALE-DOC: the code allocates fresh.** Either implement reuse
+(with care around defaults) or correct the memo claim.
+
+### N5 — Nested struct/sealed decode allocates list + array per row **[perf, memory]**
+`ArrowFieldReader.kt:381–382` (`childReaders.map{}.toTypedArray()` per row) and `:522` (nested sealed).
+The top-level fast path reuses a `positionalArgs` array; the nested paths don't. Apply the same
+reusable-array pattern. Most obvious remaining per-row GC-pressure win on nested data.
+
+### N6 — No `allocateNew` pre-sizing on encode **[perf, memory]**
+Every writer uses `setSafe(rowIndex, ...)` on fresh vectors; `buildArrowRoot` never pre-sizes with
+`allocateNew(n)`. Each capacity doubling reallocates and copies buffers. `data.size` is known up front
+in `createDataFrameInternal` — pre-size each vector once.
+
+### N7 — Decode chunk heap copy **[perf]**
+`CloseableSequence.kt:140`: `response.arrowBatch.data.toByteArray()` copies every chunk to the heap.
+`ByteString.asReadOnlyByteBuffer()` + a channel adapter could approach zero-copy decode
+(the research docs' RQ4). Bigger lift; benchmark before committing.
+
+### N8 — Sealed encode does per-row × per-column leaf lookups **[perf, minor]**
+`ArrowEncoder.kt:124–133`: `perLeafProperties[obj::class]` map lookup repeated for every column of
+every row. Could resolve the leaf's property array once per row instead.
+
+### N9 — Unbounded `ConcurrentHashMap<KType,…>` caches **[memory, minor/by design]**
+`decoderCache`/`encoderFieldCache` grow monotonically per distinct generic instantiation. Fine in
+practice; document as deliberate, or bound if long-lived sessions with many ad-hoc types matter.
+
+### N10 — Recursion guard cleanup on exception **[correctness, minor]**
+`ArrowSchemaBuilder.kt:99`: `ThreadLocal` in-progress set. If an exception escapes without removing
+the in-progress entry, subsequent resolutions on the same thread are poisoned. Verify removal happens
+in a `finally`.
+
+### N11 — Nested sealed structs lack `callBy` missing-column fallback **[correctness]**
+`ArrowFieldReader.kt:520–523`: nested sealed leaf construction always uses positional `call` with a
+fresh array; unlike top-level (`SealedDecodeIterator`) and plain nested structs
+(`StructFieldValueReader`), there is no missing-with-default tolerance. A nested sealed field whose
+schema drifted (column removed, Kotlin default declared) fails instead of tolerating.
+
+---
+
+## 4. Fix plan
+
+Ordered by severity × cost. Each fix lands as its own commit with its own test; benchmark-affecting
+fixes re-run `BackendBenchmarkTest`/`MultiScaleBenchmarkTest` and commit the CSVs.
+
+| Order | Item | Fix sketch | Test |
+|---|---|---|---|
+| F1 | **N2** stream cancellation | `sendRelation` returns `CloseableIterator`; hold + close in `ArrowDecodeIterator.finish()`; same change on ML's `sendCommand` later (ml branch) | New test: partial consumption closes the stream (spy/flag or server-side job-state check) |
+| F2 | **N3** buffer ownership | Close `MessageResult`s in `finally`; close record batch on exception | Leak harness (F3) must stay green on multi-chunk + exception paths |
+| F3 | **R2** leak harness | Test util asserting `allocator.allocatedMemory == 0` after exhaustion, early close, and mid-iteration exception | The harness itself + retrofit onto decode tests |
+| F4 | **N5** nested per-row arrays | Reuse `positionalArgs` pattern in `StructFieldValueReader` + nested sealed reader | Existing struct/sealed tests + before/after benchmark |
+| F5 | **N6** `allocateNew` pre-sizing | Pre-size all vectors in `buildArrowRoot` with `data.size` | Existing encode tests + before/after benchmark |
+| F6 | **N11** nested sealed fallback | Port `callBy` slow path into nested sealed reader | New test: nested sealed with missing-with-default child |
+| F7 | **N4** map reuse or doc fix | Prefer fixing `arrow-dataframe-memo.md`'s claim; map reuse only if F4 measurements justify | Doc correction commit (memo lives outside repo: note it here) |
+| F8 | **N10** recursion guard | Ensure `finally` removal | New test: failed resolution doesn't poison later ones |
+| F9 | **N1** close contract | Null out `active`; document post-close iteration behavior | `CloseableSequenceTest` extension |
+| F10 | **R4** multi-chunk decode | Fixture forcing multiple chunks; assert row continuity | New test in `ConcatenatingIpcReaderTest` |
+| F11 | **R3** batched encoding | Record-batching in the encoder (e.g. 8192 rows/batch) | Large-input round-trip + memory ceiling test |
+| F12 | **N7** zero-copy chunks | `asReadOnlyByteBuffer()` channel adapter | Benchmark comparison first |
+| F13 | **N8** sealed encode lookup hoisting | Resolve leaf properties once per row | Benchmark |
+| F14 | **V3** netty-buffer alignment | Pin `netty-buffer` to the same patched line | Dependency report check |
+| F15 | **V2/V4** publish guards | Supported Spark-version matrix + CI; document `--add-opens` | CI matrix green on 4.0.x/4.1 |
+| F16 | **M3** benchmark pinning | Pin notebook execution ID | Reproducible CSV regeneration |
+| F17 | **AR9** API facade consolidation | Single entry point choosing backend; document `asSequence` semantics | API review + docs |
+
+Deferred / by design: R5 (re-execution semantics — documented), N9 (cache bounds — document).
+
+---
+
+## 5. Fix tracker
+
+Append one row per landed fix. Nothing fixed yet under this plan (the C1–C7/V1 statuses above are
+pre-existing code, verified today, not new fixes).
+
+| Date | Item | Commit | Test evidence | Notes |
 |---|---|---|---|---|
-| AR0 | **Doc-vs-code reconciliation** | Docs are stale; several "open" items are fixed | Table mapping each doc claim to FIXED / STILL-OPEN / STALE | Single reconciliation table committed; no ambiguity left |
-| AR1 | **Allocator lifecycle audit** | R1/R2 highest-stakes | Trace buffer ownership across `ConcatenatingIpcReader.loadRecordBatch`; add a leak harness: `RootAllocator.allocatedMemory == 0` after every decode (incl. exception paths) | All decode paths (normal, early-terminate, throw) leave zero allocated bytes; test committed |
-| AR2 | **Off-heap telemetry** | R2 | Enable `-Darrow.memory.debug=true` in tests; assert allocator memory before/after; probe the 100k-row OOM cliff noted in `MultiScaleBenchmarkTest` | CI gate on leak; documented OOM boundary |
-| AR3 | **Schema-contract semantics** (C2) | Silent wrongness class | Decide: honor supplied `StructType` types/nullability, or rename param; golden-schema parity test across reflect/serialize/arrow | Decision documented; parity test passes across backends |
-| AR4 | **Batched encoding** (R3) | gRPC ceiling, memory doubling | Encode into multiple record batches (~8k rows); re-run `BackendBenchmarkTest`/`MultiScaleBenchmarkTest`; confirm no throughput regression | Large inputs (>50 MB) round-trip; memory ceiling no longer hit; numbers equal or better |
-| AR5 | **Multi-chunk IPC test** (R4) | Only 1-chunk ever measured | Craft a multi-chunk fixture (small gRPC frame cap / large payload); assert `ConcatenatingIpcReader` on real multi-chunk streams | Multi-chunk round-trip test passing |
-| AR6 | **Sealed edge completion** (C1/C4/C5) | Silent data loss | Sealed *interfaces* (not just classes); same-named different-type leaf properties fail at schema build; recursive types reject cleanly | Tests for each edge, green; `SealedEdgeCasesTest`/`SealedTopLevel*` extended |
-| AR7 | **Benchmark reproducibility** (M3) | Published numbers must be reproducible | Pin notebook to one execution ID; add JMH fork for `MethodHandle` vs `KFunction.call` comparison; document the JIT/GC controls | Re-running benchmark reproduces committed CSVs |
-| AR8 | **Publish readiness** (V1–V4) | Arrow is the first artifact to publish | `javap -p` probe on `Dataset.plan`; netty-buffer alignment decision; supported Spark-version matrix (4.0.x, 4.1) + CI; document `--add-opens` | Release checklist passes; compatibility matrix documented |
-| AR9 | **API surface consolidation** | Three entry styles exist (`list.toDataFrame`, `list.toSerializableDataFrame`, `spark.createDataFrame`); `asSequence` implies cheap view but runs a query | Single facade choosing the backend; KDoc/contract documentation | One documented entry point; semantics documented |
-
-### Suggested execution order
-AR0 → AR1 → AR2 (highest severity: silent leaks) → AR3 (silent wrongness) → AR5 → AR4 (scalability)
-→ AR6 → AR7 → AR8 (publish gate) → AR9.
-
-### Constraints / sequencing
-- Arrow publishes **first**; ML is downstream. Items shared with ML (X1 allocator-close, X2 netty-buffer)
-  must land on this branch first so ML inherits them.
-- Benchmark numbers are single-machine artifacts (`test-results/`). Reproduce before publishing claims.
-- Intermediate commit history on this branch is not bisectable (accepted); tag only the branch tip.
+| 2026-12-20 | V1 verified (not a fix) | — | `javap -p` on spark-connect-client-jvm_2.13-4.0.0.jar | `plan()`/`client()` public; doc claim corrected |
+| 2026-12-20 | N2 root cause identified (not a fix) | — | javap: `execute()` returns `CloseableIterator` | Fix designed in F1 |
+| | | | | |
 
 ---
 
-## 4. Known gaps this agenda does NOT cover
-- `spark.kotlin.reflect` / `spark.kotlin.serialization` (thesis backends) are treated as baselines
-  only; their own research is out of scope here.
-- ML-specific silent-correctness work (evaluator semantics, training summaries, cancellation leak,
-  parameter defaults) lives in `ml-research.md`.
+## 6. What this agenda deliberately does not cover
+- `spark.kotlin.reflect`/`serialization` (thesis backends): baselines only.
+- ML-specific silent-correctness work: `ml-research.md` (but note N2's fix pattern is shared with ML O1).
