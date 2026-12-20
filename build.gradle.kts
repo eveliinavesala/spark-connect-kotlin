@@ -245,6 +245,7 @@ tasks.register<JavaExec>("jmhRun") {
     group = "verification"
     dependsOn("jmhClasses")
     mainClass = "org.openjdk.jmh.Main"
+    jvmArgs("-Xms64m", "-Xmx256m")
     classpath = sourceSets["jmh"].runtimeClasspath
     jvmArgs("--add-opens=java.base/java.nio=ALL-UNNAMED")
     args = ((project.findProperty("jmhArgs") as String?) ?: "")
