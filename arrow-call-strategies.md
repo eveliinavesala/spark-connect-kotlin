@@ -12,6 +12,11 @@ extraction** (encode: Kotlin object → Arrow field). Everything else in the pac
 
 ## 1. The current approach (baseline)
 
+> **Update 2026-12-20**: the baseline described here is the *original* kotlin-reflect design.
+> Since then the positional fast paths moved to `Constructor.newInstance` (with an ABI fallback
+> to `KFunction.call` for value-class constructors) — see §3b and commit `7238824`. The LMF
+> integration sketched in §4 remains unimplemented.
+
 **Decode** (`ArrowDecoder.kt`, `ArrowFieldReader.kt`):
 - Once per type: `primaryConstructor` resolved, `isAccessible = true`, parameter list
   materialized, cached in `decoderCache: ConcurrentHashMap<KType, ResolvedConstructor>`.
@@ -159,6 +164,67 @@ Cold start (resolve + first call): javaNewInstance 2.05ms · kotlinCall 2.00ms �
 **Reading**: today's approach costs ~2–4× on construction and ~5–8× on extraction versus
 what the JVM can do. The gap splits into a Kotlin-wrapper part (recoverable cheaply with
 `javaNewInstance`) and a JVM-reflection part (recoverable fully with typed LMF).
+
+---
+
+## 3b. Bugs and failures encountered during the study (2026-12-20)
+
+Everything that actually went wrong while building/running the harness and the follow-up
+production changes — kept so the failure modes are on record, not just the wins.
+
+### Harness / JMH
+1. **JMH annotations on the wrong classes.** `@Warmup`/`@Measurement`/`@Fork` were placed on the
+   `@State` classes; JMH only reads them from benchmark classes/methods, so the first run used JMH
+   **defaults** (5 forks, 5×10s warmup + 5×10s measurement per arm) — ETA ~4 hours. Killed, moved
+   annotations to the benchmark classes, rerun took ~2.5 minutes. Lesson: verify `# Warmup`/`# Fork`
+   in the JMH header before trusting run duration.
+2. **Kotlin benchmark classes must be `open`.** JMH rejects final classes (`Benchmark classes should
+   not be final` from kapt stubs). All benchmark classes are `open`.
+3. **Missing imports broke kapt stub generation** with a cryptic `IllegalStateException: Cannot
+   evaluate IR expression in annotation` (root cause: unresolved `TimeUnit.SECONDS`); and
+   `isAccessible` needed its `kotlin.reflect.jvm` import explicitly.
+4. **`nullable_direct` silently lost its `@Benchmark` annotation** when a comment edit glued the
+   annotation onto the comment line — the arm simply didn't run (no error). Caught by counting arms
+   in the results vs the source. Lesson: always reconcile the result table against the source list.
+5. **Memory blow-up**: uncapped JMH forked JVMs default to ¼ of system RAM each. Fixed by explicit
+   `-Xms128m -Xmx512m` on every benchmark class and `-Xms64m -Xmx256m` on the launcher.
+
+### Strategy-specific failures (these are findings, not just bugs)
+6. **Generic `Object[]` LMF arm failed at linkage**: `MethodHandle(Object[])Simple2 is not direct or
+   cannot be cracked` — `asSpreader` handles are not direct. (Recorded in harness comments.)
+7. **LMF getter receiver covariance rejected**: `Invalid receiver type class java.lang.Object; not a
+   subtype of implementation type class jmh.Simple2` — the instantiated receiver must be the
+   concrete class; the generated lambda casts.
+8. **Erased SAMs impossible, two ways** (the review's P0 question, answered by measurement):
+   plain erased SAM → `Type mismatch for dynamic parameter 0: int is not a subtype of class
+   java.lang.Object` (LMF won't unbox primitives); `asType`-adapted handle → `... is not direct or
+   cannot be cracked`. Erased-SAM arms were removed from the harness with the failures documented.
+
+### Production change (javaNewInstance fast path)
+9. **Value-class ABI mismatch**: first version used `newInstance` unconditionally and
+   `ArrowCoverageTest` failed with `wrong number of arguments: 2 expected: 3` — Kotlin appends a
+   synthetic `DefaultConstructorMarker` to constructors with value-class parameters. Fixed with
+   `fastJavaConstructor()` (arity check) + `constructorInvokerOf()` (fallback to `KFunction.call`),
+   chosen once per batch. This is exactly the class of bug the review predicted for value classes,
+   caught by the existing correctness suite — the tests did their job.
+
+### Benchmark caveats on record
+10. Post-F4/F5 run (before these changes) showed mixed deltas vs October (decode 252ms vs 203ms,
+    encode 589k vs 695k rows/s) — flagged as possible noise in the tracker rather than claimed as a win.
+11. First-run sensitivity was root-caused by `TypeOrderEffectTest` + same-type control +
+    `GcPressureNoiseOddityTest`: type-switching/JIT inline-cache pollution, not GC (`gcCountDelta=0`).
+
+### Final end-to-end results (after javaNewInstance + null-free specialization, commit `7238824`)
+50k rows, median, vs the immediately preceding committed run:
+
+| Workload | Before | After | Δ |
+|---|---|---|---|
+| decode | 252ms / 198k rows/s | 185ms / 271k rows/s | **+37%** |
+| encode | 84.8ms / 589k rows/s | 71.9ms / 695k rows/s | **+18%** |
+| round-trip | 412ms | 365ms | **+13%** |
+
+Full arrow correctness suite green. CSVs: `test-results/benchmarking-results/*20261220_2041/2042*`.
+
 
 ---
 
