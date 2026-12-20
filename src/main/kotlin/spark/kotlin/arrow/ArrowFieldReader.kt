@@ -397,8 +397,13 @@ private class StructFieldValueReader(
      * still goes through kotlin-reflect, which is the only thing that can
      * substitute Kotlin defaults.
      * Null when the JVM signature differs from the Kotlin one (value-class
-     * parameters append a synthetic DefaultConstructorMarker — see
-     * fastJavaConstructor); then the fast path falls back to KFunction.call.
+     * parameters append a synthetic DefaultConstructorMarker, and vararg
+     * parameters have JVM-array ABI) — see fastJavaConstructor; then the fast
+     * path falls back to KFunction.call. Two-strategy design, guarantees, and
+     * InvocationTargetException unwrapping are documented on
+     * constructorInvokerOf itself (ArrowDecoder.kt) -- that is the single
+     * source of truth for this split; this site and the sealed-leaf factories
+     * below just consume it.
      */
     private val javaConstructor: java.lang.reflect.Constructor<*>?,
 ) : ArrowFieldValueReader {
@@ -584,12 +589,15 @@ private fun resolveFieldReaderInternal(
                     leaf.sealedLabel() to { _: Int -> objectInstance }
                 } else {
                     val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
+                    rejectVarargConstructor(constructor, "nested sealed leaf ${leaf.sealedLabel()}")
                     // Java constructor resolved once per leaf (not per row), for
                     // the positional fast path: plain
                     // java.lang.reflect.Constructor.newInstance is measured (JMH,
                     // 2026-12-20) ~1.2-1.5x faster than kotlin-reflect's
                     // KFunction.call for plain positional construction.
                     val javaConstructor = constructor.fastJavaConstructor()
+                    // Two-strategy invocation design: see constructorInvokerOf
+                    // (ArrowDecoder.kt) — single source of truth.
                     val invoke = constructorInvokerOf(constructor, javaConstructor)
                     val parameters = constructor.parameters
                     val paramReaders: List<ArrowFieldValueReader?> =
@@ -649,6 +657,7 @@ private fun resolveFieldReaderInternal(
         val children = structChildTypes(targetClass, targetType)
         val constructor =
             targetClass.primaryConstructor?.also { it.isAccessible = true }
+                ?.also { rejectVarargConstructor(it, targetClass.simpleName ?: "$targetClass") }
                 ?: error("resolveFieldReader requires a primary constructor on ${targetClass.simpleName}")
         val parameters = constructor.parameters
         val availableChildNames =
