@@ -8,6 +8,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlin.math.pow
+import kotlin.random.Random
 
 /**
  * Shared data types and utilities for benchmark tests in [ReflectionCacheTest],
@@ -300,3 +301,64 @@ class PerformanceDataWriter(
         return if (needsQuoting) "\"${value.replace("\"", "\"\"")}\"" else value
     }
 }
+
+/**
+ * Real methodology upgrade over test2's original fixed threshold. The
+ * original was "spread < 20x" (an arbitrary constant); a later fix made it
+ * "spread < 2.5x the same-run HashMap control's own spread" (still an
+ * arbitrary multiplier, just a smaller, better-calibrated one). This
+ * replaces the multiplier entirely with an actual significance test.
+ *
+ * A one-sided permutation test comparing dispersion (MAD -- median
+ * absolute deviation, robust to the right-skewed, heavy-tailed shape real
+ * timing data has, unlike variance/standard deviation which an F-test
+ * would assume approximate normality for). Directly tests the real claim
+ * being made -- "is this cache's dispersion distinguishable from a
+ * known-O(1) reference's, given what was actually observed" -- via
+ * randomization, with no distributional assumption to violate.
+ *
+ * Method: compute the observed MAD(cache) - MAD(control) difference, then
+ * pool both samples and repeatedly (default 5000 times) randomly re-split
+ * the pooled values into two groups of the original sizes, recomputing the
+ * difference each time. This builds the actual distribution of what the
+ * difference would look like under the null hypothesis (no real
+ * difference between the two samples). The p-value is the fraction of
+ * those random re-splits that produce a difference at least as large as
+ * what was actually observed -- one-sided, since the practical question is
+ * specifically "is the cache WORSE," not "is it different in either
+ * direction."
+ *
+ * A conventional significance level of 0.05 means: fail only if the
+ * observed dispersion difference would happen by chance alone less than
+ * 5% of the time if the cache and the control genuinely had the same
+ * underlying stability.
+ */
+internal fun permutationTestForHigherDispersion(
+    sample: LongArray,
+    control: LongArray,
+    iterations: Int = 5000,
+    seed: Long = 42L,
+): Double {
+    fun mad(values: LongArray): Double {
+        val sorted = values.sorted()
+        val median = sorted[sorted.size / 2].toDouble()
+        val deviations = sorted.map { kotlin.math.abs(it - median) }.sorted()
+        return deviations[deviations.size / 2]
+    }
+
+    val observedDiff = mad(sample) - mad(control)
+    val pooled = sample.toList() + control.toList()
+    val sampleSize = sample.size
+    val rng = Random(seed)
+
+    var atLeastAsExtreme = 0
+    repeat(iterations) {
+        val shuffled = pooled.shuffled(rng)
+        val permutedSample = shuffled.subList(0, sampleSize).toLongArray()
+        val permutedControl = shuffled.subList(sampleSize, shuffled.size).toLongArray()
+        val permutedDiff = mad(permutedSample) - mad(permutedControl)
+        if (permutedDiff >= observedDiff) atLeastAsExtreme++
+    }
+    return atLeastAsExtreme.toDouble() / iterations
+}
+

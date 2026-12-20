@@ -45,13 +45,19 @@ object SparkContainerManager {
                 .remote("sc://localhost:${sparkContainer.getMappedPort(15002)}")
                 .getOrCreate()
 
-        // Add the test fat jar as an artifact
-        val jarFile = File(projectRoot, "build/libs/spark-connect-kotlin-1.0-test-fat.jar")
+        // Add the test fat jar as an artifact. Glob rather than hardcode the version
+        // string here — a hardcoded "-1.0-" previously drifted out of sync with the
+        // real project version in build.gradle.kts (0.1.0) and silently pointed at a
+        // jar that no longer existed after any `clean`.
+        val jarFile =
+            File(projectRoot, "build/libs")
+                .listFiles { f -> f.name.startsWith("spark-connect-kotlin-") && f.name.endsWith("-test-fat.jar") }
+                ?.firstOrNull()
 
-        if (jarFile.exists()) {
+        if (jarFile != null && jarFile.exists()) {
             session.addArtifact(jarFile.toURI())
         } else {
-            error("Test fat JAR not found at ${jarFile.absolutePath}. Please run the 'testFatJar' task.")
+            error("Test fat JAR not found in build/libs. Please run the 'testFatJar' task.")
         }
         session
     }

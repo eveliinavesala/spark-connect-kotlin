@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import spark.kotlin.arrow.asSequence
+import spark.kotlin.arrow.createDataFrame
 import spark.kotlin.reflect.toDataFrame
 import spark.kotlin.reflect.toKotlinList
 import spark.kotlin.serialization.toSerializableDataFrame
@@ -18,7 +20,8 @@ import kotlin.system.measureNanoTime
 
 /**
  * Multi-scale throughput benchmark: runs encode-only, decode-only, and round-trip
- * across the three dataset sizes (8k, 50k, 100k) to establish scalability curves.
+ * across the three dataset sizes (8k, 50k, 100k) to establish scalability curves,
+ * across all three backends (reflect, serialize, arrow).
  *
  * Run: ./gradlew benchmark
  * Results: test-results/benchmarking-results/multi-scale-benchmark-<ts>.csv
@@ -220,6 +223,24 @@ class MultiScaleBenchmarkTest : SparkTestBase() {
     }
 
     @Test
+    fun `round-trip - arrow - all scales`() {
+        for ((label, csvPath) in DATASETS) {
+            val tracks = loadTracks(csvPath)
+            println("\n[MultiScale] Loaded ${tracks.size} rows from $csvPath")
+            repeat(WARMUP_ROUNDS) {
+                retryOnUnavailable {
+                    blackhole(
+                        spark.createDataFrame(tracks).asSequence<SpotifyTrack>().toList(),
+                    )
+                }
+            }
+            gc()
+            val times = measure { spark.createDataFrame(tracks).asSequence<SpotifyTrack>().toList() }
+            report("round-trip", "arrow", times, tracks.size, label)
+        }
+    }
+
+    @Test
     fun `decode-only - reflection - all scales`() {
         for ((label, csvPath) in DATASETS) {
             val tracks = loadTracks(csvPath)
@@ -244,6 +265,18 @@ class MultiScaleBenchmarkTest : SparkTestBase() {
     }
 
     @Test
+    fun `decode-only - arrow - all scales`() {
+        for ((label, csvPath) in DATASETS) {
+            val tracks = loadTracks(csvPath)
+            val df = retryOnUnavailable { spark.createDataFrame(tracks) }
+            repeat(WARMUP_ROUNDS) { retryOnUnavailable { blackhole(df.asSequence<SpotifyTrack>().toList()) } }
+            gc()
+            val times = measure { df.asSequence<SpotifyTrack>().toList() }
+            report("decode-only", "arrow", times, tracks.size, label)
+        }
+    }
+
+    @Test
     fun `encode-only - reflection - all scales`() {
         for ((label, csvPath) in DATASETS) {
             val tracks = loadTracks(csvPath)
@@ -262,6 +295,17 @@ class MultiScaleBenchmarkTest : SparkTestBase() {
             gc()
             val times = measure { tracks.toSerializableDataFrame(spark) }
             report("encode-only", "serialize", times, tracks.size, label)
+        }
+    }
+
+    @Test
+    fun `encode-only - arrow - all scales`() {
+        for ((label, csvPath) in DATASETS) {
+            val tracks = loadTracks(csvPath)
+            repeat(WARMUP_ROUNDS) { retryOnUnavailable { blackhole(spark.createDataFrame(tracks)) } }
+            gc()
+            val times = measure { spark.createDataFrame(tracks) }
+            report("encode-only", "arrow", times, tracks.size, label)
         }
     }
 

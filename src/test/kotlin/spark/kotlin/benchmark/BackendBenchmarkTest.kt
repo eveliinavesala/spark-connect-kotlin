@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import spark.kotlin.arrow.asSequence
+import spark.kotlin.arrow.createDataFrame
 import spark.kotlin.reflect.getSparkSchema
 import spark.kotlin.reflect.toDataFrame
 import spark.kotlin.reflect.toKotlinList
@@ -206,6 +208,94 @@ class BackendBenchmarkTest : SparkTestBase() {
     }
 
     @Test
+    fun `round-trip throughput - arrow backend`() {
+        warmupArrowSafe()
+        val times = measure { spark.createDataFrame(tracks).asSequence<SpotifyTrack>().toList() }
+        report("round-trip", "arrow", times)
+    }
+
+    @Test
+    fun `encode-only throughput - arrow backend`() {
+        warmupArrowSafe()
+        val times = measure { blackhole(spark.createDataFrame(tracks)) }
+        report("encode-only", "arrow", times)
+    }
+
+    @Test
+    fun `decode-only throughput - arrow backend`() {
+        val df = spark.createDataFrame(tracks)
+        warmupArrowSafe()
+        val times = measure { df.asSequence<SpotifyTrack>().toList() }
+        report("decode-only", "arrow", times)
+    }
+
+    @Test
+    fun `decode-only throughput - arrow sequence backend (full consumption)`() {
+        val df = spark.createDataFrame(tracks)
+        warmupArrowSafe()
+        val times = measure { df.asSequence<SpotifyTrack>().toList() }
+        report("decode-only", "arrow-sequence", times)
+    }
+
+    @Test
+    fun `memory usage - eager list vs lazy sequence, partial consumption`() {
+        // Not a throughput number -- a real, if rough, resilience signal:
+        // does decoding only PART of the result actually avoid materializing
+        // the whole thing, the way laziness is supposed to let it?
+        // asSequence().toList() always fully drains and decodes every row
+        // regardless of how much of the result the caller wants; a lazy
+        // Sequence.take(n) should only pull, decode, and hold onto n rows.
+        //
+        // Honest caveat: Runtime.getRuntime() heap deltas are a crude signal,
+        // not a precise measurement -- GC timing, JIT state, and other
+        // concurrent allocations can all skew a single reading. Worth
+        // treating this as a directional check, not a rigorous benchmark,
+        // same as everywhere else in this investigation that a number
+        // couldn't be fully trusted without independent confirmation.
+        val df = spark.createDataFrame(tracks)
+        val partialSize = 100
+
+        gc()
+        val beforeEager = usedHeapBytes()
+        val fullList = df.asSequence<SpotifyTrack>().toList()
+        val afterEager = usedHeapBytes()
+        blackhole(fullList)
+
+        gc()
+        val beforeLazy = usedHeapBytes()
+        val partialList = df.asSequence<SpotifyTrack>().take(partialSize).toList()
+        val afterLazy = usedHeapBytes()
+        blackhole(partialList)
+
+        println(
+            buildString {
+                appendLine("\n┌─ Memory: eager full list vs lazy partial (take($partialSize)) — n=$nRows rows")
+                appendLine(
+                    "│  eager  asSequence().toList()                       : ${fmtMb(
+                        afterEager - beforeEager,
+                    )} MB delta, ${fullList.size} rows held",
+                )
+                appendLine(
+                    "│  lazy   asSequence().take($partialSize) : ${fmtMb(afterLazy - beforeLazy)} MB delta, ${partialList.size} rows held",
+                )
+                append("└─")
+            },
+        )
+        // Deliberately not written via appendCsv -- that CSV's columns are
+        // specifically nanosecond timings (rows_per_sec gets computed from
+        // them downstream); feeding byte deltas into the same schema would
+        // silently mislabel them for anyone analyzing the CSV later. The
+        // console printout above is the accurate record for this one.
+    }
+
+    private fun usedHeapBytes(): Long {
+        val rt = Runtime.getRuntime()
+        return rt.totalMemory() - rt.freeMemory()
+    }
+
+    private fun fmtMb(bytes: Long): String = "%.1f".format(bytes / 1_000_000.0)
+
+    @Test
     fun `hardcoded schema - reflection backend`() {
         val schema = getSparkSchema(typeOf<SpotifyTrack>())
         warmupReflectSafe()
@@ -359,6 +449,17 @@ class BackendBenchmarkTest : SparkTestBase() {
             retryOnUnavailable {
                 blackhole(
                     tracks.toSerializableDataFrame(spark).toSerializableKotlinList<SpotifyTrack>(),
+                )
+            }
+        }
+        gc()
+    }
+
+    private fun warmupArrowSafe() {
+        repeat(WARMUP_ROUNDS) {
+            retryOnUnavailable {
+                blackhole(
+                    spark.createDataFrame(tracks).asSequence<SpotifyTrack>().toList(),
                 )
             }
         }
