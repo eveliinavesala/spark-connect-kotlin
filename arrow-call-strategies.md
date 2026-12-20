@@ -203,8 +203,21 @@ being fully general.
 **Constraints already measured** (in harness comments): LMF implMethod must be a DIRECT handle (no
 `asSpreader`); getters need concrete receiver types (no Object receiver covariance).
 
-**Decision rule**: if erased-SAM lands within ~10% of typed-LMF, production = erased SAM per arity +
-`FactoryCache` keyed by KType + permanent reflection fallback. If erased lands well behind typed,
-fall back to typed SAM per arity *and* class (still bounded interface count).
+**Decision outcome (measured 2026-12-20): erased SAMs are impossible via LambdaMetafactory.**
+Two attempts, both rejected at linkage time:
+1. Plain erased SAM → `Type mismatch for dynamic parameter 0: int is not a subtype of class
+   java.lang.Object` (LMF does not unbox primitives).
+2. `asType`-adapted handle first → `MethodHandle(Object,Object)Object is not direct or cannot be
+   cracked` (adapted handles are not direct).
+
+So there is **no erased-SAM production shortcut**. The production options that remain:
+- **Typed factory per constructor signature** — requires generating the SAM interfaces too, i.e.
+  runtime bytecode generation (ASM/ByteBuddy/hidden classes). Real 2–4× win, real complexity.
+- **`javaNewInstance` fast path** — pragmatic ~1.2–1.5× improvement with a one-line-class change,
+  keeps all existing semantics except defaults (which stay on `callBy`). Lowest-risk next step.
+- **MethodHandle with typed `invokeExact`** — cannot be expressed generically in Kotlin source
+  (signature-polymorphic call sites need static descriptors); only reachable via codegen too.
+- **Batch-level specialization** (§7 of arrow-research.md) — orthogonal, semantics-preserving,
+  zero-codegen; do this first regardless.
 
 No production code has been changed; this document and the JMH harness are the only artifacts.

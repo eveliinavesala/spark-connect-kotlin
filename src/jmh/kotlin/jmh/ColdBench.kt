@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 @Warmup(iterations = 1)
 @Measurement(iterations = 5)
-@Fork(3)
+@Fork(3, jvmArgs = ["-Xms128m", "-Xmx512m"])
 open class ColdBench {
     @Benchmark
     fun cold_kotlinCall(bh: Blackhole) {

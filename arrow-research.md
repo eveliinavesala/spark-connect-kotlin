@@ -210,6 +210,7 @@ pre-existing code, verified today, not new fixes).
 | 2026-12-20 | **N11 FIXED (F6)** | `45901d8` | `NestedSealedMissingChildTest` (pure unit): missing `label` child decodes via Kotlin default | Nested sealed reader now has the `callBy` slow path |
 | 2026-12-20 | **N1 FIXED (F9)** | `c65f140` | `ArrowStreamCancellationTest`: post-close iteration starts a fresh execution | Semantics documented on `CloseableSequence` KDoc |
 | 2026-12-20 | First-run sensitivity explained (research, not a fix) | `b3d4148` | `TypeOrderEffectTest` + same-type control + `GcPressureNoiseOddityTest` | Position-1 penalty is type-switching/JIT inline-cache pollution, not GC (`gcCountDelta=0`), not warmup. Motivates RQ-REFLECT (§6) |
+| 2026-12-20 | Erased-SAM generalization disproven (research) | harness `401a631`+ | JMH: two linkage failures logged in `build/jmh-results-erased.txt` | LMF cannot do erased SAMs (no primitive unboxing; asType handles not direct). Typed-LMF win is real but production-general only via codegen. Pragmatic next: `javaNewInstance` fast path + batch-level specialization (§7) |
 
 ---
 

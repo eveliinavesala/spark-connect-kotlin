@@ -16,7 +16,7 @@ import org.openjdk.jmh.infra.Blackhole
  */
 @Warmup(iterations = 2, time = 1)
 @Measurement(iterations = 3, time = 1)
-@Fork(1)
+@Fork(1, jvmArgs = ["-Xms128m", "-Xmx512m"])
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.SECONDS)
 open class GetterBench {

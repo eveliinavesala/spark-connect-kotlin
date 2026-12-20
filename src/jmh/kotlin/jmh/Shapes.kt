@@ -71,6 +71,7 @@ fun interface Nullable8Factory {
     ): Any
 }
 
+
 /** LMF getter SAM: instantiates as (Any) -> Any? over the real property getter handle. */
 fun interface ValueGetter {
     fun get(target: Any): Any?

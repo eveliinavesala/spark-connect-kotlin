@@ -17,7 +17,7 @@ import org.openjdk.jmh.infra.Blackhole
  */
 @Warmup(iterations = 2, time = 1)
 @Measurement(iterations = 3, time = 1)
-@Fork(1)
+@Fork(1, jvmArgs = ["-Xms128m", "-Xmx512m"])
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.SECONDS)
 open class ConstructionBench {
@@ -159,3 +159,12 @@ open class ConstructionBench {
         bh.consume(s.idx)
     }
 }
+
+// Erased-SAM arms were REMOVED after two measured failures (2026-12-20):
+//   1. plain erased SAM: "Type mismatch for dynamic parameter 0: int is not a
+//      subtype of class java.lang.Object" — LMF does not unbox primitives.
+//   2. asType-adapted handle: "MethodHandle(Object,Object)Object is not direct
+//      or cannot be cracked" — adapted handles are not direct either.
+// Conclusion: erased (Any?...) SAMs cannot be built with LambdaMetafactory at
+// all. Production generalization requires typed factories (codegen) or a
+// different strategy. See arrow-research.md RQ-REFLECT findings.
