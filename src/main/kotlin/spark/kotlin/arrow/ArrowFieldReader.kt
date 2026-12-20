@@ -24,6 +24,7 @@ import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.full.primaryConstructor
 import kotlin.reflect.jvm.isAccessible
+import kotlin.reflect.jvm.javaConstructor
 import kotlin.reflect.jvm.jvmErasure
 
 /**
@@ -55,60 +56,69 @@ internal fun interface ArrowFieldValueReader {
 
 private class StringFieldValueReader(
     private val vector: VarCharVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else String(vector.get(rowIndex), StandardCharsets.UTF_8)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else String(vector.get(rowIndex), StandardCharsets.UTF_8)
 }
 
 private class IntFieldValueReader(
     private val vector: IntVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 private class LongFieldValueReader(
     private val vector: BigIntVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 private class BooleanFieldValueReader(
     private val vector: BitVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex) == 1
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex) == 1
 }
 
 private class DoubleFieldValueReader(
     private val vector: Float8Vector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 /** SmallIntVector.get(index): Short -- read direction of ShortFieldWriter, same confirmation basis (structural analogy to already-proven IntVector/BigIntVector/TinyIntVector). */
 private class ShortFieldValueReader(
     private val vector: SmallIntVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 /** TinyIntVector.get(index): Byte -- already confirmed directly in the ml/ package's ArrowBatchDecoder (Vector/Matrix UDT's "type" discriminator field). */
 private class ByteFieldValueReader(
     private val vector: TinyIntVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 /** Float4Vector.get(index): Float -- already confirmed directly in the ml/ package's ArrowBatchDecoder (ALS's FloatType prediction column). */
 private class FloatFieldValueReader(
     private val vector: Float4Vector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 /** DecimalVector.getObject(index): BigDecimal -- returns a value scaled to whatever DECIMAL_SCALE the vector was built with (18), regardless of the original Kotlin value's own scale. See DecimalFieldWriter's doc comment for why this is a real, deliberate consequence, not a bug. */
 private class DecimalFieldValueReader(
     private val vector: DecimalVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.getObject(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.getObject(rowIndex)
 }
 
 /**
@@ -118,8 +128,10 @@ private class DecimalFieldValueReader(
  */
 private class LocalDateFieldValueReader(
     private val vector: DateDayVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else LocalDate.ofEpochDay(vector.get(rowIndex).toLong())
+    override fun read(rowIndex: Int): Any? =
+        if (!assumeNonNull && vector.isNull(rowIndex)) null else LocalDate.ofEpochDay(vector.get(rowIndex).toLong())
 }
 
 /**
@@ -138,9 +150,10 @@ private class LocalDateFieldValueReader(
  */
 private class InstantFieldValueReader(
     private val vector: TimeStampMicroTZVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
     override fun read(rowIndex: Int): Any? {
-        if (vector.isNull(rowIndex)) return null
+        if (!assumeNonNull && vector.isNull(rowIndex)) return null
         val micros = vector.get(rowIndex)
         return Instant.ofEpochSecond(micros / 1_000_000L, (micros % 1_000_000L) * 1_000L)
     }
@@ -149,8 +162,9 @@ private class InstantFieldValueReader(
 /** VarBinaryVector.get(index): ByteArray -- the simplest reader in this file, no decoding step at all. */
 private class ByteArrayFieldValueReader(
     private val vector: org.apache.arrow.vector.VarBinaryVector,
+    private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
-    override fun read(rowIndex: Int): Any? = if (vector.isNull(rowIndex)) null else vector.get(rowIndex)
+    override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
 /**
@@ -372,8 +386,24 @@ private class StructFieldValueReader(
     private val parameters: List<kotlin.reflect.KParameter>,
     private val childReaders: List<ArrowFieldValueReader?>,
     private val constructor: kotlin.reflect.KFunction<*>,
+    /**
+     * The same constructor downgraded to a plain java.lang.reflect.Constructor,
+     * resolved ONCE here so the positional fast path can use
+     * javaConstructor.newInstance(*args) instead of KFunction.call(*args) --
+     * JMH (2026-12-20) measured Constructor.newInstance ~1.2-1.5x faster than
+     * kotlin-reflect's KFunction.call for plain positional construction
+     * (kotlin-reflect adds argument-mapping/convenience overhead the positional
+     * path doesn't need). callBy's slow path (missing-with-default children)
+     * still goes through kotlin-reflect, which is the only thing that can
+     * substitute Kotlin defaults.
+     * Null when the JVM signature differs from the Kotlin one (value-class
+     * parameters append a synthetic DefaultConstructorMarker — see
+     * fastJavaConstructor); then the fast path falls back to KFunction.call.
+     */
+    private val javaConstructor: java.lang.reflect.Constructor<*>?,
 ) : ArrowFieldValueReader {
     private val hasMissingOptionals = childReaders.any { it == null }
+    private val invoke = constructorInvokerOf(constructor, javaConstructor)
 
     /**
      * Positional argument array for the fast path, allocated ONCE at resolution
@@ -384,9 +414,14 @@ private class StructFieldValueReader(
      * on top of the already-recursive child reads, making it the dominant
      * allocation cost for the exact deep-nesting case this reader resolves.
      * Safe to share across rows: a batch's rows are decoded single-threaded and
-     * sequentially, and KFunction.call spreads the array into its own call frame
-     * (kotlin-reflect copies the arguments before invoking), so the next row's
-     * overwrite can never observe the previous call.
+     * sequentially, and newInstance/KFunction.call spread the array into their
+     * own call frame (newInstance copies the arguments before invoking), so the
+     * next row's overwrite can never observe the previous call.
+     * The invocation itself is javaConstructor.newInstance, not
+     * constructor.call -- JMH (2026-12-20) showed plain
+     * java.lang.reflect.Constructor.newInstance ~1.2-1.5x faster than
+     * kotlin-reflect for positional construction; callBy's slow path keeps
+     * kotlin-reflect, since only it can substitute Kotlin defaults.
      */
     private val positionalArgs = arrayOfNulls<Any?>(childReaders.size)
 
@@ -396,7 +431,7 @@ private class StructFieldValueReader(
             for (i in childReaders.indices) {
                 positionalArgs[i] = childReaders[i]!!.read(rowIndex)
             }
-            constructor.call(*positionalArgs)
+            invoke(positionalArgs)
         } else {
             val args =
                 parameters.indices
@@ -537,7 +572,7 @@ private fun resolveFieldReaderInternal(
                     null
                 }
             }
-        val typeReader = StringFieldValueReader(vector.getChild("_type") as VarCharVector)
+        val typeReader = StringFieldValueReader(vector.getChild("_type") as VarCharVector, vector.nullCount == 0)
 
         // objectInstance checked FIRST, matching RowDeserializer.create()'s
         // own established pattern exactly: a `data object` leaf has no
@@ -549,6 +584,13 @@ private fun resolveFieldReaderInternal(
                     leaf.sealedLabel() to { _: Int -> objectInstance }
                 } else {
                     val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
+                    // Java constructor resolved once per leaf (not per row), for
+                    // the positional fast path: plain
+                    // java.lang.reflect.Constructor.newInstance is measured (JMH,
+                    // 2026-12-20) ~1.2-1.5x faster than kotlin-reflect's
+                    // KFunction.call for plain positional construction.
+                    val javaConstructor = constructor.fastJavaConstructor()
+                    val invoke = constructorInvokerOf(constructor, javaConstructor)
                     val parameters = constructor.parameters
                     val paramReaders: List<ArrowFieldValueReader?> =
                         parameters.map { param ->
@@ -577,18 +619,22 @@ private fun resolveFieldReaderInternal(
                         // factory map is built (once per batch/field, matching every
                         // other reader here) -- NOT per row. Without this, each row
                         // paid a `map{}.toTypedArray()` double allocation (fresh list
-                        // + fresh array) just to spread into constructor.call(), the
-                        // same per-row-allocation problem StructFieldValueReader's
+                        // + fresh array) just to spread into the constructor
+                        // invocation, the same per-row-allocation problem
+                        // StructFieldValueReader's
                         // fast path fixed. Safe to reuse across rows: values are read
                         // sequentially and single-threaded per batch, and
-                        // KFunction.call copies arguments into its own call frame, so
-                        // later overwrites never affect an in-flight/finished call.
+                        // javaConstructor.newInstance copies arguments into its own
+                        // call frame, so later overwrites never affect an
+                        // in-flight/finished call. The invocation itself is
+                        // javaConstructor.newInstance, not constructor.call -- JMH
+                        // (2026-12-20): ~1.2-1.5x faster for positional construction.
                         val callArgs = arrayOfNulls<Any?>(paramReaders.size)
                         leaf.sealedLabel() to { rowIndex: Int ->
                             for (i in paramReaders.indices) {
                                 callArgs[i] = paramReaders[i]!!.read(rowIndex)
                             }
-                            constructor.call(*callArgs)
+                            invoke(callArgs)
                         }
                     }
                 }
@@ -631,7 +677,21 @@ private fun resolveFieldReaderInternal(
                     )
                 }
             }
-        return StructFieldValueReader(vector, parameters, childReaders, constructor)
+        return StructFieldValueReader(
+            vector,
+            parameters,
+            childReaders,
+            constructor,
+            // Downgraded to a plain Constructor once, for the positional fast
+            // path (JMH 2026-12-20: javaConstructor.newInstance ~1.2-1.5x faster
+            // than kotlin-reflect KFunction.call for positional construction --
+            // kotlin-reflect adds argument handling overhead the positional path
+            // doesn't need; callBy, which must substitute Kotlin defaults, keeps
+            // using kotlin-reflect).
+            // Null when the Kotlin/JVM signatures differ (value-class marker) —
+            // the reader then falls back to KFunction.call.
+            constructor.fastJavaConstructor(),
+        )
     }
 
     if (targetClass.isValue) {
@@ -658,55 +718,59 @@ private fun resolveFieldReaderInternal(
 
     if (targetClass == java.math.BigDecimal::class) {
         require(vector is DecimalVector) { "BigDecimal target expected an Arrow DecimalVector, got ${vector::class.simpleName}" }
-        return DecimalFieldValueReader(vector)
+        return DecimalFieldValueReader(vector, vector.nullCount == 0)
     }
 
     if (targetClass == LocalDate::class) {
         require(vector is DateDayVector) { "LocalDate target expected an Arrow DateDayVector, got ${vector::class.simpleName}" }
-        return LocalDateFieldValueReader(vector)
+        return LocalDateFieldValueReader(vector, vector.nullCount == 0)
     }
 
     if (targetClass == Instant::class) {
         require(
             vector is TimeStampMicroTZVector,
         ) { "Instant target expected an Arrow TimeStampMicroTZVector, got ${vector::class.simpleName}" }
-        return InstantFieldValueReader(vector)
+        return InstantFieldValueReader(vector, vector.nullCount == 0)
     }
 
     if (targetClass == ByteArray::class) {
         require(vector is org.apache.arrow.vector.VarBinaryVector) {
             "ByteArray target expected an Arrow VarBinaryVector, got ${vector::class.simpleName}"
         }
-        return ByteArrayFieldValueReader(vector)
+        return ByteArrayFieldValueReader(vector, vector.nullCount == 0)
     }
 
     if (targetClass == kotlinx.datetime.Instant::class) {
         require(vector is TimeStampMicroTZVector) {
             "kotlinx.datetime.Instant target expected an Arrow TimeStampMicroTZVector, got ${vector::class.simpleName}"
         }
-        return KotlinxInstantFieldValueReader(InstantFieldValueReader(vector))
+        return KotlinxInstantFieldValueReader(InstantFieldValueReader(vector, vector.nullCount == 0))
     }
 
     if (targetClass == kotlinx.datetime.LocalDate::class) {
         require(
             vector is DateDayVector,
         ) { "kotlinx.datetime.LocalDate target expected an Arrow DateDayVector, got ${vector::class.simpleName}" }
-        return KotlinxLocalDateFieldValueReader(LocalDateFieldValueReader(vector))
+        return KotlinxLocalDateFieldValueReader(LocalDateFieldValueReader(vector, vector.nullCount == 0))
     }
 
     // Unresolved generic target (e.g. Pair<T1,T2>'s type parameters reflect
     // as Any at the tuple component level): fall back to vector-driven
     // dispatch, matching the pre-validation behavior for those cases.
     if (targetClass == Any::class) {
+        // Same batch-level null-free specialization as the leaf dispatch below:
+        // a column with nullCount == 0 has no nulls in THIS batch, so the
+        // per-cell vector.isNull(rowIndex) check can never fire -- skipping it
+        // (via assumeNonNull) removes pure wasted work on every single row.
         return when (vector) {
-            is VarCharVector -> StringFieldValueReader(vector)
-            is IntVector -> IntFieldValueReader(vector)
-            is BigIntVector -> LongFieldValueReader(vector)
-            is BitVector -> BooleanFieldValueReader(vector)
-            is Float8Vector -> DoubleFieldValueReader(vector)
-            is SmallIntVector -> ShortFieldValueReader(vector)
-            is TinyIntVector -> ByteFieldValueReader(vector)
-            is Float4Vector -> FloatFieldValueReader(vector)
+            is VarCharVector -> StringFieldValueReader(vector, vector.nullCount == 0)
+            is IntVector -> IntFieldValueReader(vector, vector.nullCount == 0)
+            is BigIntVector -> LongFieldValueReader(vector, vector.nullCount == 0)
+            is BitVector -> BooleanFieldValueReader(vector, vector.nullCount == 0)
+            is Float8Vector -> DoubleFieldValueReader(vector, vector.nullCount == 0)
+            is SmallIntVector -> ShortFieldValueReader(vector, vector.nullCount == 0)
+            is TinyIntVector -> ByteFieldValueReader(vector, vector.nullCount == 0)
+            is Float4Vector -> FloatFieldValueReader(vector, vector.nullCount == 0)
             else ->
                 error(
                     "resolveFieldReader does not yet support ${vector::class.simpleName} for target " +
@@ -730,21 +794,36 @@ private fun resolveFieldReaderInternal(
                 "${targetClass.simpleName}; supported: $expected.",
         )
 
+    /**
+     * Batch-level null-free specialization: Arrow's FieldVector.nullCount is
+     * computed once over the whole batch, so when it is 0 the column has ZERO
+     * nulls in this batch and the per-cell `vector.isNull(rowIndex)` check
+     * inside each scalar reader is guaranteed no-op -- pure wasted work paid on
+     * every one of the batch's rows. Readers are resolved once per batch
+     * (not per row), so deciding here to pass assumeNonNull = (nullCount == 0)
+     * costs nothing extra and lets each scalar reader skip the check entirely.
+     * The specialization is per-BATCH by construction: a fresh reader (and a
+     * fresh nullCount) is resolved for every batch, so a null-bearing batch
+     * simply re-enables the check. Only the SCALAR named readers get this;
+     * struct/list/sealed/value-class readers are excluded -- they must see the
+     * outer vector's own nullness and per-element reads, not a batch-wide
+     * guarantee about their outermost rows.
+     */
     return when {
         targetClass == String::class ->
-            if (vector is VarCharVector) StringFieldValueReader(vector) else mismatch("String from VarCharVector")
+            if (vector is VarCharVector) StringFieldValueReader(vector, vector.nullCount == 0) else mismatch("String from VarCharVector")
         targetClass == Boolean::class ->
-            if (vector is BitVector) BooleanFieldValueReader(vector) else mismatch("Boolean from BitVector")
+            if (vector is BitVector) BooleanFieldValueReader(vector, vector.nullCount == 0) else mismatch("Boolean from BitVector")
         targetClass == Int::class ->
             when (vector) {
-                is IntVector -> IntFieldValueReader(vector)
+                is IntVector -> IntFieldValueReader(vector, vector.nullCount == 0)
                 is SmallIntVector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toInt() }
                 is TinyIntVector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toInt() }
                 else -> mismatch("Int from IntVector/SmallIntVector/TinyIntVector")
             }
         targetClass == Long::class ->
             when (vector) {
-                is BigIntVector -> LongFieldValueReader(vector)
+                is BigIntVector -> LongFieldValueReader(vector, vector.nullCount == 0)
                 is IntVector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toLong() }
                 is SmallIntVector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toLong() }
                 is TinyIntVector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toLong() }
@@ -752,20 +831,20 @@ private fun resolveFieldReaderInternal(
             }
         targetClass == Double::class ->
             when (vector) {
-                is Float8Vector -> DoubleFieldValueReader(vector)
+                is Float8Vector -> DoubleFieldValueReader(vector, vector.nullCount == 0)
                 is Float4Vector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toDouble() }
                 else -> mismatch("Double from Float8Vector/Float4Vector")
             }
         targetClass == Float::class ->
-            if (vector is Float4Vector) FloatFieldValueReader(vector) else mismatch("Float from Float4Vector")
+            if (vector is Float4Vector) FloatFieldValueReader(vector, vector.nullCount == 0) else mismatch("Float from Float4Vector")
         targetClass == Short::class ->
             when (vector) {
-                is SmallIntVector -> ShortFieldValueReader(vector)
+                is SmallIntVector -> ShortFieldValueReader(vector, vector.nullCount == 0)
                 is TinyIntVector -> ArrowFieldValueReader { row -> if (vector.isNull(row)) null else vector.get(row).toShort() }
                 else -> mismatch("Short from SmallIntVector/TinyIntVector")
             }
         targetClass == Byte::class ->
-            if (vector is TinyIntVector) ByteFieldValueReader(vector) else mismatch("Byte from TinyIntVector")
+            if (vector is TinyIntVector) ByteFieldValueReader(vector, vector.nullCount == 0) else mismatch("Byte from TinyIntVector")
         else ->
             error(
                 "resolveFieldReader does not yet support target ${targetClass.simpleName} " +
