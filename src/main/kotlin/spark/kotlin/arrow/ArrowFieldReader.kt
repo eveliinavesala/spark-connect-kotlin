@@ -521,8 +521,22 @@ private fun resolveFieldReaderInternal(
         val leaves = targetClass.allArrowLeafSubclasses()
         val leafProperties = sealedLeafProperties(targetClass, leaves)
         val fieldNames = leafProperties.map { it.name }
-        val fieldReaders =
-            leafProperties.map { property -> resolveFieldReader(vector.getChild(property.name), property.returnType) }
+        val presentChildren = vector.field.children.map { it.name }.toSet()
+        // A null entry = the child column is genuinely absent from the data.
+        // Tolerated per-leaf below only where the leaf's constructor declares
+        // a default (callBy substitutes it) — the same missing-column
+        // tolerance top-level sealed decode (SealedDecodeIterator) and plain
+        // nested structs (StructFieldValueReader) already have; nested sealed
+        // structs previously had NO such fallback and would NPE in
+        // resolveFieldReader on the missing child instead (finding N11).
+        val fieldReaders: List<ArrowFieldValueReader?> =
+            leafProperties.map { property ->
+                if (property.name in presentChildren) {
+                    resolveFieldReader(vector.getChild(property.name), property.returnType)
+                } else {
+                    null
+                }
+            }
         val typeReader = StringFieldValueReader(vector.getChild("_type") as VarCharVector)
 
         // objectInstance checked FIRST, matching RowDeserializer.create()'s
@@ -535,23 +549,47 @@ private fun resolveFieldReaderInternal(
                     leaf.sealedLabel() to { _: Int -> objectInstance }
                 } else {
                     val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
-                    val paramReaders = constructor.parameters.map { param -> fieldReaders[fieldNames.indexOf(param.name)] }
-                    // Reusable positional array per leaf, allocated ONCE when the
-                    // factory map is built (once per batch/field, matching every
-                    // other reader here) -- NOT per row. Without this, each row
-                    // paid a `map{}.toTypedArray()` double allocation (fresh list
-                    // + fresh array) just to spread into constructor.call(), the
-                    // same per-row-allocation problem StructFieldValueReader's
-                    // fast path fixed. Safe to reuse across rows: values are read
-                    // sequentially and single-threaded per batch, and
-                    // KFunction.call copies arguments into its own call frame, so
-                    // later overwrites never affect an in-flight/finished call.
-                    val callArgs = arrayOfNulls<Any?>(paramReaders.size)
-                    leaf.sealedLabel() to { rowIndex: Int ->
-                        for (i in paramReaders.indices) {
-                            callArgs[i] = paramReaders[i].read(rowIndex)
+                    val parameters = constructor.parameters
+                    val paramReaders: List<ArrowFieldValueReader?> =
+                        parameters.map { param ->
+                            val reader = fieldReaders[fieldNames.indexOf(param.name)]
+                            if (reader == null && !param.isOptional) {
+                                error(
+                                    "sealed leaf ${leaf.sealedLabel()}: required struct child '${param.name}' is missing " +
+                                        "from the actual data and declares no default value. Children present: $presentChildren",
+                                )
+                            }
+                            reader
                         }
-                        constructor.call(*callArgs)
+                    if (paramReaders.any { it == null }) {
+                        // Slow path: at least one child missing-with-default —
+                        // callBy omits it so the Kotlin default applies.
+                        leaf.sealedLabel() to { rowIndex: Int ->
+                            val args = LinkedHashMap<kotlin.reflect.KParameter, Any?>(parameters.size)
+                            for (i in parameters.indices) {
+                                val reader = paramReaders[i]
+                                if (reader != null) args[parameters[i]] = reader.read(rowIndex)
+                            }
+                            constructor.callBy(args)
+                        }
+                    } else {
+                        // Reusable positional array per leaf, allocated ONCE when the
+                        // factory map is built (once per batch/field, matching every
+                        // other reader here) -- NOT per row. Without this, each row
+                        // paid a `map{}.toTypedArray()` double allocation (fresh list
+                        // + fresh array) just to spread into constructor.call(), the
+                        // same per-row-allocation problem StructFieldValueReader's
+                        // fast path fixed. Safe to reuse across rows: values are read
+                        // sequentially and single-threaded per batch, and
+                        // KFunction.call copies arguments into its own call frame, so
+                        // later overwrites never affect an in-flight/finished call.
+                        val callArgs = arrayOfNulls<Any?>(paramReaders.size)
+                        leaf.sealedLabel() to { rowIndex: Int ->
+                            for (i in paramReaders.indices) {
+                                callArgs[i] = paramReaders[i]!!.read(rowIndex)
+                            }
+                            constructor.call(*callArgs)
+                        }
                     }
                 }
             }
