@@ -375,11 +375,28 @@ private class StructFieldValueReader(
 ) : ArrowFieldValueReader {
     private val hasMissingOptionals = childReaders.any { it == null }
 
+    /**
+     * Positional argument array for the fast path, allocated ONCE at resolution
+     * and reused for every row of the batch -- the same reusable-positional-array
+     * pattern top-level decode (ArrowDecoder's ConstructorDecodeIterator) uses.
+     * A per-row `map{}.toTypedArray()` allocates both an intermediate list AND a
+     * fresh array for every single row; nested structs previously paid that tax
+     * on top of the already-recursive child reads, making it the dominant
+     * allocation cost for the exact deep-nesting case this reader resolves.
+     * Safe to share across rows: a batch's rows are decoded single-threaded and
+     * sequentially, and KFunction.call spreads the array into its own call frame
+     * (kotlin-reflect copies the arguments before invoking), so the next row's
+     * overwrite can never observe the previous call.
+     */
+    private val positionalArgs = arrayOfNulls<Any?>(childReaders.size)
+
     override fun read(rowIndex: Int): Any? {
         if (vector.isNull(rowIndex)) return null
         return if (!hasMissingOptionals) {
-            val values = childReaders.map { it!!.read(rowIndex) }
-            constructor.call(*values.toTypedArray())
+            for (i in childReaders.indices) {
+                positionalArgs[i] = childReaders[i]!!.read(rowIndex)
+            }
+            constructor.call(*positionalArgs)
         } else {
             val args =
                 parameters.indices
@@ -519,7 +536,23 @@ private fun resolveFieldReaderInternal(
                 } else {
                     val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
                     val paramReaders = constructor.parameters.map { param -> fieldReaders[fieldNames.indexOf(param.name)] }
-                    leaf.sealedLabel() to { rowIndex: Int -> constructor.call(*paramReaders.map { it.read(rowIndex) }.toTypedArray()) }
+                    // Reusable positional array per leaf, allocated ONCE when the
+                    // factory map is built (once per batch/field, matching every
+                    // other reader here) -- NOT per row. Without this, each row
+                    // paid a `map{}.toTypedArray()` double allocation (fresh list
+                    // + fresh array) just to spread into constructor.call(), the
+                    // same per-row-allocation problem StructFieldValueReader's
+                    // fast path fixed. Safe to reuse across rows: values are read
+                    // sequentially and single-threaded per batch, and
+                    // KFunction.call copies arguments into its own call frame, so
+                    // later overwrites never affect an in-flight/finished call.
+                    val callArgs = arrayOfNulls<Any?>(paramReaders.size)
+                    leaf.sealedLabel() to { rowIndex: Int ->
+                        for (i in paramReaders.indices) {
+                            callArgs[i] = paramReaders[i].read(rowIndex)
+                        }
+                        constructor.call(*callArgs)
+                    }
                 }
             }
         return SealedClassFieldValueReader(vector, typeReader, leafFactories)
