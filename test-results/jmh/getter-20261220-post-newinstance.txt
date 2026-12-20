@@ -1,0 +1,369 @@
+> Task :checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :kaptGenerateStubsKotlin UP-TO-DATE
+> Task :kaptKotlin SKIPPED
+> Task :compileKotlin UP-TO-DATE
+> Task :compileJava NO-SOURCE
+> Task :processResources NO-SOURCE
+> Task :classes UP-TO-DATE
+> Task :kaptGenerateStubsJmhKotlin UP-TO-DATE
+> Task :kaptJmhKotlin UP-TO-DATE
+> Task :compileJmhKotlin UP-TO-DATE
+> Task :compileJmhJava UP-TO-DATE
+> Task :processJmhResources NO-SOURCE
+> Task :jmhClasses UP-TO-DATE
+
+> Task :jmhRun
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.nullable_direct
+
+# Run progress: 0,00% complete, ETA 00:01:00
+# Fork: 1 of 1
+# Warmup Iteration   1: 384377996,971 ops/s
+# Warmup Iteration   2: 376660976,004 ops/s
+Iteration   1: 399660378,990 ops/s
+Iteration   2: 410583544,174 ops/s
+Iteration   3: 412584428,698 ops/s
+
+
+Result "jmh.GetterBench.nullable_direct":
+  407609450,621 ±(99.9%) 126910879,665 ops/s [Average]
+  (min, avg, max) = (399660378,990, 407609450,621, 412584428,698), stdev = 6956413,556
+  CI (99.9%): [280698570,955, 534520330,286] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.nullable_kotlinPropertyCall
+
+# Run progress: 8,33% complete, ETA 00:01:02
+# Fork: 1 of 1
+# Warmup Iteration   1: 55284544,017 ops/s
+# Warmup Iteration   2: 56106166,720 ops/s
+Iteration   1: 60056889,396 ops/s
+Iteration   2: 60198424,578 ops/s
+Iteration   3: 60024722,014 ops/s
+
+
+Result "jmh.GetterBench.nullable_kotlinPropertyCall":
+  60093345,330 ±(99.9%) 1685933,344 ops/s [Average]
+  (min, avg, max) = (60024722,014, 60093345,330, 60198424,578), stdev = 92411,696
+  CI (99.9%): [58407411,986, 61779278,674] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.nullable_lambdaMetafactory
+
+# Run progress: 16,67% complete, ETA 00:00:56
+# Fork: 1 of 1
+# Warmup Iteration   1: 325009747,427 ops/s
+# Warmup Iteration   2: 362200415,465 ops/s
+Iteration   1: 276244806,913 ops/s
+Iteration   2: 339308137,981 ops/s
+Iteration   3: 340216214,827 ops/s
+
+
+Result "jmh.GetterBench.nullable_lambdaMetafactory":
+  318589719,907 ±(99.9%) 669080885,075 ops/s [Average]
+  (min, avg, max) = (276244806,913, 318589719,907, 340216214,827), stdev = 36674581,023
+  CI (99.9%): [≈ 0, 987670604,982] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.nullable_methodHandle
+
+# Run progress: 25,00% complete, ETA 00:00:50
+# Fork: 1 of 1
+# Warmup Iteration   1: 125170599,178 ops/s
+# Warmup Iteration   2: 130376337,640 ops/s
+Iteration   1: 148872916,239 ops/s
+Iteration   2: 149810329,427 ops/s
+Iteration   3: 149896906,745 ops/s
+
+
+Result "jmh.GetterBench.nullable_methodHandle":
+  149526717,471 ±(99.9%) 10359895,866 ops/s [Average]
+  (min, avg, max) = (148872916,239, 149526717,471, 149896906,745), stdev = 567860,850
+  CI (99.9%): [139166821,605, 159886613,336] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.simple2_direct
+
+# Run progress: 33,33% complete, ETA 00:00:45
+# Fork: 1 of 1
+# Warmup Iteration   1: 425523574,201 ops/s
+# Warmup Iteration   2: 426058907,816 ops/s
+Iteration   1: 429209969,987 ops/s
+Iteration   2: 421630787,350 ops/s
+Iteration   3: 423132943,875 ops/s
+
+
+Result "jmh.GetterBench.simple2_direct":
+  424657900,404 ±(99.9%) 73214224,524 ops/s [Average]
+  (min, avg, max) = (421630787,350, 424657900,404, 429209969,987), stdev = 4013118,697
+  CI (99.9%): [351443675,879, 497872124,928] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.simple2_kotlinPropertyCall
+
+# Run progress: 41,67% complete, ETA 00:00:39
+# Fork: 1 of 1
+# Warmup Iteration   1: 58330740,730 ops/s
+# Warmup Iteration   2: 58387908,859 ops/s
+Iteration   1: 64516728,518 ops/s
+Iteration   2: 64561469,958 ops/s
+Iteration   3: 64082410,900 ops/s
+
+
+Result "jmh.GetterBench.simple2_kotlinPropertyCall":
+  64386869,792 ±(99.9%) 4827588,997 ops/s [Average]
+  (min, avg, max) = (64082410,900, 64386869,792, 64561469,958), stdev = 264616,443
+  CI (99.9%): [59559280,795, 69214458,789] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.simple2_lambdaMetafactory
+
+# Run progress: 50,00% complete, ETA 00:00:33
+# Fork: 1 of 1
+# Warmup Iteration   1: 336753176,230 ops/s
+# Warmup Iteration   2: 333364274,960 ops/s
+Iteration   1: 332174520,926 ops/s
+Iteration   2: 331324789,544 ops/s
+Iteration   3: 331183199,997 ops/s
+
+
+Result "jmh.GetterBench.simple2_lambdaMetafactory":
+  331560836,823 ±(99.9%) 9781562,657 ops/s [Average]
+  (min, avg, max) = (331183199,997, 331560836,823, 332174520,926), stdev = 536160,456
+  CI (99.9%): [321779274,165, 341342399,480] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.simple2_methodHandle
+
+# Run progress: 58,33% complete, ETA 00:00:28
+# Fork: 1 of 1
+# Warmup Iteration   1: 117513152,802 ops/s
+# Warmup Iteration   2: 119813677,800 ops/s
+Iteration   1: 143486600,418 ops/s
+Iteration   2: 130304621,329 ops/s
+Iteration   3: 134728161,774 ops/s
+
+
+Result "jmh.GetterBench.simple2_methodHandle":
+  136173127,840 ±(99.9%) 122392250,569 ops/s [Average]
+  (min, avg, max) = (130304621,329, 136173127,840, 143486600,418), stdev = 6708732,248
+  CI (99.9%): [13780877,271, 258565378,409] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.wide15_direct
+
+# Run progress: 66,67% complete, ETA 00:00:22
+# Fork: 1 of 1
+# Warmup Iteration   1: 371255553,327 ops/s
+# Warmup Iteration   2: 373659413,604 ops/s
+Iteration   1: 355416505,507 ops/s
+Iteration   2: 325897601,823 ops/s
+Iteration   3: 356978341,182 ops/s
+
+
+Result "jmh.GetterBench.wide15_direct":
+  346097482,837 ±(99.9%) 319466403,957 ops/s [Average]
+  (min, avg, max) = (325897601,823, 346097482,837, 356978341,182), stdev = 17511031,592
+  CI (99.9%): [26631078,881, 665563886,794] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.wide15_kotlinPropertyCall
+
+# Run progress: 75,00% complete, ETA 00:00:16
+# Fork: 1 of 1
+# Warmup Iteration   1: 56958754,311 ops/s
+# Warmup Iteration   2: 57246963,779 ops/s
+Iteration   1: 61937952,929 ops/s
+Iteration   2: 59925133,207 ops/s
+Iteration   3: 61582688,634 ops/s
+
+
+Result "jmh.GetterBench.wide15_kotlinPropertyCall":
+  61148591,590 ±(99.9%) 19599829,872 ops/s [Average]
+  (min, avg, max) = (59925133,207, 61148591,590, 61937952,929), stdev = 1074332,812
+  CI (99.9%): [41548761,718, 80748421,461] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.wide15_lambdaMetafactory
+
+# Run progress: 83,33% complete, ETA 00:00:11
+# Fork: 1 of 1
+# Warmup Iteration   1: 286823476,772 ops/s
+# Warmup Iteration   2: 313069818,614 ops/s
+Iteration   1: 301704820,688 ops/s
+Iteration   2: 304775235,110 ops/s
+Iteration   3: 301981799,015 ops/s
+
+
+Result "jmh.GetterBench.wide15_lambdaMetafactory":
+  302820618,271 ±(99.9%) 30985202,640 ops/s [Average]
+  (min, avg, max) = (301704820,688, 302820618,271, 304775235,110), stdev = 1698403,512
+  CI (99.9%): [271835415,631, 333805820,911] (assumes normal distribution)
+
+
+# JMH version: 1.37
+# VM version: JDK 21.0.13.1, OpenJDK 64-Bit Server VM, 21.0.13.1+2-LTS
+# VM invoker: /usr/lib/jvm/temurin-21-jdk-amd64/bin/java
+# VM options: -Xms128m -Xmx512m
+# Blackhole mode: compiler (auto-detected, use -Djmh.blackhole.autoDetect=false to disable)
+# Warmup: 2 iterations, 1 s each
+# Measurement: 3 iterations, 1 s each
+# Timeout: 10 min per iteration
+# Threads: 1 thread, will synchronize iterations
+# Benchmark mode: Throughput, ops/time
+# Benchmark: jmh.GetterBench.wide15_methodHandle
+
+# Run progress: 91,67% complete, ETA 00:00:05
+# Fork: 1 of 1
+# Warmup Iteration   1: 123395662,805 ops/s
+# Warmup Iteration   2: 122659287,731 ops/s
+Iteration   1: 141912323,191 ops/s
+Iteration   2: 141108695,498 ops/s
+Iteration   3: 142200657,273 ops/s
+
+
+Result "jmh.GetterBench.wide15_methodHandle":
+  141740558,654 ±(99.9%) 10323794,009 ops/s [Average]
+  (min, avg, max) = (141108695,498, 141740558,654, 142200657,273), stdev = 565881,986
+  CI (99.9%): [131416764,644, 152064352,663] (assumes normal distribution)
+
+
+# Run complete. Total time: 00:01:07
+
+REMEMBER: The numbers below are just data. To gain reusable insights, you need to follow up on
+why the numbers are the way they are. Use profilers (see -prof, -lprof), design factorial
+experiments, perform baseline and negative tests that provide experimental control, make sure
+the benchmarking environment is safe on JVM/OS/HW level, ask for reviews from the domain experts.
+Do not assume the numbers tell you what you want them to tell.
+
+NOTE: Current JVM experimentally supports Compiler Blackholes, and they are in use. Please exercise
+extra caution when trusting the results, look into the generated code to check the benchmark still
+works, and factor in a small probability of new VM bugs. Additionally, while comparisons between
+different JVMs are already problematic, the performance difference caused by different Blackhole
+modes can be very significant. Please make sure you use the consistent Blackhole mode for comparisons.
+
+Benchmark                                 Mode  Cnt          Score           Error  Units
+GetterBench.nullable_direct              thrpt    3  407609450,621 ± 126910879,665  ops/s
+GetterBench.nullable_kotlinPropertyCall  thrpt    3   60093345,330 ±   1685933,344  ops/s
+GetterBench.nullable_lambdaMetafactory   thrpt    3  318589719,907 ± 669080885,075  ops/s
+GetterBench.nullable_methodHandle        thrpt    3  149526717,471 ±  10359895,866  ops/s
+GetterBench.simple2_direct               thrpt    3  424657900,404 ±  73214224,524  ops/s
+GetterBench.simple2_kotlinPropertyCall   thrpt    3   64386869,792 ±   4827588,997  ops/s
+GetterBench.simple2_lambdaMetafactory    thrpt    3  331560836,823 ±   9781562,657  ops/s
+GetterBench.simple2_methodHandle         thrpt    3  136173127,840 ± 122392250,569  ops/s
+GetterBench.wide15_direct                thrpt    3  346097482,837 ± 319466403,957  ops/s
+GetterBench.wide15_kotlinPropertyCall    thrpt    3   61148591,590 ±  19599829,872  ops/s
+GetterBench.wide15_lambdaMetafactory     thrpt    3  302820618,271 ±  30985202,640  ops/s
+GetterBench.wide15_methodHandle          thrpt    3  141740558,654 ±  10323794,009  ops/s
+
+BUILD SUCCESSFUL in 1m 9s
+7 actionable tasks: 1 executed, 6 up-to-date
