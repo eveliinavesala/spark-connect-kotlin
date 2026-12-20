@@ -1,0 +1,25 @@
+# Test: Test 4 - Memory Pressure Stability
+# Description: Verify cache lookup time under live memory pressure
+# Test Class: spark.kotlin.arrow.ArrowCacheStabilityTest
+# Test Method: cache performance stable under memory pressure()
+# Warmup Iterations: 100000
+# Sample Sizes: 10000
+# Runs Per Sample: 2
+# Blackhole: Enabled
+# GC Before Test: true
+# Post-GC Sleep: 200ms
+# Pass Threshold: degradation < 10x
+#
+test_name,test_id,execution_id,execution_date,execution_time,sample_size,run_number,time_ns,warmup_iterations,jvm_version,jvm_vendor,os_name,os_version,os_arch,cpu_cores,max_memory_mb,total_memory_mb,free_memory_mb,kotlin_version,gradle_version,test_result,test_status,failure_reason,test4_baseline_time_ns,test4_degradation_ratio,test4_degradation_threshold,test4_memory_pressure_mb,test4_pressure_time_ns
+test4_memory_pressure,test4,exec_3c3a811e1bce,2026-07-14,14:04:24.254,10000,1,78,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,60,42,2.3.0,8.14.3,PASSED,completed,,78,0.44,10.0,100,34
+test4_memory_pressure,test4,exec_3c3a811e1bce,2026-07-14,14:04:24.350,10000,2,34,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,220,2,2.3.0,8.14.3,PASSED,completed,,78,0.44,10.0,100,34
+test4_memory_pressure,test4,exec_3334c8782f2c,2026-07-14,14:13:02.650,10000,1,38,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,60,43,2.3.0,8.14.3,PASSED,completed,,38,0.89,10.0,100,34
+test4_memory_pressure,test4,exec_3334c8782f2c,2026-07-14,14:13:02.762,10000,2,34,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,222,5,2.3.0,8.14.3,PASSED,completed,,38,0.89,10.0,100,34
+test4_memory_pressure,test4,exec_b4cd034158ec,2026-07-14,14:17:25.544,10000,1,90,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,54,36,2.3.0,8.14.3,PASSED,completed,,90,0.37,10.0,100,33
+test4_memory_pressure,test4,exec_b4cd034158ec,2026-07-14,14:17:25.635,10000,2,33,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,220,2,2.3.0,8.14.3,PASSED,completed,,90,0.37,10.0,100,33
+test4_memory_pressure,test4,exec_ab8924c14030,2026-07-14,14:18:29.118,10000,1,85,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,54,34,2.3.0,8.14.3,PASSED,completed,,85,0.45,10.0,100,38
+test4_memory_pressure,test4,exec_ab8924c14030,2026-07-14,14:18:29.209,10000,2,38,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,222,2,2.3.0,8.14.3,PASSED,completed,,85,0.45,10.0,100,38
+test4_memory_pressure,test4,exec_bc82b881b481,2026-07-14,14:22:38.810,10000,1,35,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,50,32,2.3.0,8.14.3,PASSED,completed,,35,1.69,10.0,100,59
+test4_memory_pressure,test4,exec_bc82b881b481,2026-07-14,14:22:38.897,10000,2,59,100000,21.0.11,Eclipse Adoptium,Linux,6.8.0-134-generic,amd64,16,512,220,2,2.3.0,8.14.3,PASSED,completed,,35,1.69,10.0,100,59
+test4_memory_pressure,test4,exec_7b329301a575,2026-10-30,22:38:33.391,10000,1,90,100000,21.0.13,Eclipse Adoptium,Linux,6.8.0-147-generic,amd64,16,512,60,39,2.3.0,8.14.3,PASSED,completed,,90,0.39,10.0,100,35
+test4_memory_pressure,test4,exec_7b329301a575,2026-10-30,22:38:33.476,10000,2,35,100000,21.0.13,Eclipse Adoptium,Linux,6.8.0-147-generic,amd64,16,512,224,3,2.3.0,8.14.3,PASSED,completed,,90,0.39,10.0,100,35
