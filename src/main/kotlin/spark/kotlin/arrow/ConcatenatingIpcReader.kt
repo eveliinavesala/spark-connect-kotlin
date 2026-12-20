@@ -51,15 +51,23 @@ internal class ConcatenatingIpcReader(
         val firstChunk = chunks.next()
         val channel = ReadChannel(Channels.newChannel(ByteArrayInputStream(firstChunk)))
         val messageReader = MessageChannelReader(channel, allocator)
-        val schemaResult = messageReader.readNext() ?: throw IOException("Unexpected end of input. Missing schema.")
-        val schema = MessageSerializer.deserializeSchema(schemaResult.message)
-        val batchResult = messageReader.readNext()
-        pendingFirstBatch =
-            batchResult?.let {
-                MessageSerializer.deserializeRecordBatch(it.message, it.bodyBuffer ?: allocator.empty)
-            }
-        totalBytesRead += firstChunk.size
-        return schema
+        try {
+            val schemaResult = messageReader.readNext() ?: throw IOException("Unexpected end of input. Missing schema.")
+            val schema = MessageSerializer.deserializeSchema(schemaResult.message)
+            val batchResult = messageReader.readNext()
+            pendingFirstBatch =
+                batchResult?.let {
+                    MessageSerializer.deserializeRecordBatch(it.message, it.bodyBuffer ?: allocator.empty)
+                }
+            totalBytesRead += firstChunk.size
+            return schema
+        } finally {
+            // The reader/channel are per-chunk wrappers over an in-memory byte
+            // array; close them for hygiene. The body buffer is NOT closed
+            // here: ownership transfers into the deserialized ArrowRecordBatch
+            // (same ownership rule as Arrow's own ArrowStreamReader).
+            messageReader.close()
+        }
     }
 
     override fun loadNextBatch(): Boolean {
@@ -67,22 +75,38 @@ internal class ConcatenatingIpcReader(
 
         pendingFirstBatch?.let { batch ->
             pendingFirstBatch = null
-            loadRecordBatch(batch)
+            try {
+                loadRecordBatch(batch)
+            } catch (t: Throwable) {
+                batch.close()
+                throw t
+            }
             if (root.rowCount > 0) return true
         }
         while (chunks.hasNext()) {
             val bytes = chunks.next()
             val channel = ReadChannel(Channels.newChannel(ByteArrayInputStream(bytes)))
             val messageReader = MessageChannelReader(channel, allocator)
-            // Each chunk re-declares its own (identical) schema; only the
-            // first chunk's schema is used to build the shared root.
-            messageReader.readNext() ?: continue
-            val batchResult = messageReader.readNext() ?: continue
-            totalBytesRead += bytes.size
-            val recordBatch = MessageSerializer.deserializeRecordBatch(batchResult.message, batchResult.bodyBuffer ?: allocator.empty)
-            loadRecordBatch(recordBatch)
-            if (root.rowCount > 0) {
-                return true
+            try {
+                // Each chunk re-declares its own (identical) schema; only the
+                // first chunk's schema is used to build the shared root.
+                messageReader.readNext() ?: continue
+                val batchResult = messageReader.readNext() ?: continue
+                totalBytesRead += bytes.size
+                val recordBatch = MessageSerializer.deserializeRecordBatch(batchResult.message, batchResult.bodyBuffer ?: allocator.empty)
+                try {
+                    loadRecordBatch(recordBatch)
+                } catch (t: Throwable) {
+                    // loadRecordBatch failed before taking ownership of the
+                    // batch's buffers — close it so they don't leak.
+                    recordBatch.close()
+                    throw t
+                }
+                if (root.rowCount > 0) {
+                    return true
+                }
+            } finally {
+                messageReader.close()
             }
         }
         return false
