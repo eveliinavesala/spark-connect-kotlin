@@ -317,7 +317,17 @@ class ReflectionCacheStabilityTest {
         var testResult = "PASSED"
         var testStatus = "completed"
         var failureReason = ""
-        val warmupIterations = 20_000
+        // Real bug, found by a live run: this was 20_000 total, shared across
+        // 3 types via interleaved i % types.size cycling -- ~6,666 iterations
+        // per type, well below the ~10-15k typical C2 compile threshold
+        // (same root cause and same fix as ArrowCacheStabilityTest's
+        // identical bug, found in the same investigation). The original
+        // comment's intent (equal JIT exposure per type) was right; the
+        // mechanism (dividing one shared budget) was wrong -- "Tiny" (measured
+        // first) showed the same signature arrow's bug did: consistently the
+        // slowest of the three across multiple runs. Fixed by warming each
+        // type individually to the full threshold-exceeding count.
+        val warmupIterationsPerType = 20_000
         val batchSizeT5 = 10_000
         val samplesPerType = 20
 
@@ -355,12 +365,9 @@ class ReflectionCacheStabilityTest {
                     Triple("Large", 10, typeOf<Large>()),
                 )
 
-            // Warm all caches — interleave types to give each equal JIT exposure,
-            // preventing the last-measured type from being systematically faster.
-            println("Warming up all type caches (interleaved)...")
-            repeat(warmupIterations) { i ->
-                val (_, _, type) = types[i % types.size]
-                blackhole(ReflectionCache.getSchema(type))
+            println("Warming up each type individually ($warmupIterationsPerType iterations each)...")
+            types.forEach { (_, _, type) ->
+                repeat(warmupIterationsPerType) { blackhole(ReflectionCache.getSchema(type)) }
             }
             System.gc()
             Thread.sleep(200)
@@ -392,7 +399,7 @@ class ReflectionCacheStabilityTest {
                                 batchSizeT5,
                                 typeIndex * samplesPerType + sampleIdx + 1,
                                 perOpNs,
-                                warmupIterations,
+                                warmupIterationsPerType,
                                 systemInfo,
                                 testResult,
                                 testStatus,
@@ -465,9 +472,9 @@ class ReflectionCacheStabilityTest {
                     meta(
                         "Test 5 - Type Complexity Independence",
                         "Verify lookup time doesn't depend on type complexity " +
-                            "(median of 20 samples per type, interleaved warmup)",
+                            "(median of 20 samples per type, each type warmed individually)",
                         "cache performance independent of type complexity()",
-                        warmupIterations,
+                        warmupIterationsPerType,
                         listOf(batchSizeT5),
                         samplesPerType,
                         true,

@@ -340,7 +340,17 @@ class SerializationCacheStabilityTest {
         var testResult = "PASSED"
         var testStatus = "completed"
         var failureReason = ""
-        val warmupIterations = 20_000
+        // Real bug, found by a live run: this was 20_000 total, shared across
+        // 3 types via interleaved i % types.size cycling -- ~6,666 iterations
+        // per type, well below the ~10-15k typical C2 compile threshold. Same
+        // root cause and same fix as ArrowCacheStabilityTest/
+        // ReflectionCacheStabilityTest's identical bug, found in the same
+        // investigation -- serialize's own result happened to come out tight
+        // (1.14x) in the run that surfaced this, plausibly because its
+        // baseline cost is high enough to be less sensitive to the timing,
+        // but the bug is real and present regardless. Fixed by warming each
+        // type individually to the full threshold-exceeding count.
+        val warmupIterationsPerType = 20_000
         val batchSize = 10_000
         val samplesPerType = 20
 
@@ -356,8 +366,10 @@ class SerializationCacheStabilityTest {
                     Triple("Large", 10, serializer<Large>()),
                 )
 
-            println("Warming up all caches (interleaved)...")
-            repeat(warmupIterations) { i -> blackhole(SerializationCache.getSchema(types[i % types.size].third)) }
+            println("Warming up each type individually ($warmupIterationsPerType iterations each)...")
+            types.forEach { (_, _, ser) ->
+                repeat(warmupIterationsPerType) { blackhole(SerializationCache.getSchema(ser)) }
+            }
             System.gc()
             Thread.sleep(200)
 
@@ -384,7 +396,7 @@ class SerializationCacheStabilityTest {
                                 batchSize,
                                 typeIndex * samplesPerType + sampleIdx + 1,
                                 perOpNs,
-                                warmupIterations,
+                                warmupIterationsPerType,
                                 si,
                                 testResult,
                                 testStatus,
@@ -455,9 +467,9 @@ class SerializationCacheStabilityTest {
                     meta(
                         "Test 5 - Descriptor Complexity Independence",
                         "Verify lookup time doesn't depend on descriptor field count " +
-                            "(median of 20 samples, interleaved warmup)",
+                            "(median of 20 samples, each type warmed individually)",
                         "cache performance independent of descriptor complexity()",
-                        warmupIterations,
+                        warmupIterationsPerType,
                         listOf(batchSize),
                         samplesPerType,
                         true,
