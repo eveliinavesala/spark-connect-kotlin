@@ -99,12 +99,12 @@ Files (9 main + 16 test):
 Severities: **[correctness]** wrong results possible · **[memory]** off-heap/GC cost or leak ·
 **[perf]** measurable throughput cost · **[docs]** documentation wrong.
 
-### N1 — `close()` does not mark the sequence finished **[correctness, minor]**
+### N1 — `close()` does not mark the sequence finished **[correctness, minor]** — **FIXED `c65f140`**
 `CloseableSequence.kt:38–46`: after `close()`, a later `iterator()` returns the same closed `active`
 iterator (benign: `hasNext()` returns false), and `active` is never nulled, so the closed iterator
 stays strongly referenced until the sequence itself is collected. Contract is implicit; tighten.
 
-### N2 — Server-side stream is never cancelled (the real leak) **[memory, high]**
+### N2 — Server-side stream is never cancelled (the real leak) **[memory, high]** — **FIXED `d15a19a`**
 `CloseableSequence.finish()` closes Arrow resources but the response iterator from
 `client.execute(...)` was typed as plain `scala.collection.Iterator` (`ArrowConnectBridge.kt:36–39`),
 discarding closeability. A `take(10)` over a 1M-row result leaves the server job running.
@@ -115,7 +115,7 @@ an `AutoCloseable`. Change `sendRelation`'s return type, hold it in `ArrowDecode
 and close it in `finish()`. **Same root cause as ML's `fitFlow` cancellation issue (ML O1): one
 fix pattern covers both packages** (`sendCommand` in `ConnectClientBridge` has the same narrowing).
 
-### N3 — Arrow `MessageResult`/record-batch ownership in `ConcatenatingIpcReader` **[memory, high]**
+### N3 — Arrow `MessageResult`/record-batch ownership in `ConcatenatingIpcReader` **[memory, high]** — **FIXED `529ccdd`**
 `ConcatenatingIpcReader.kt:53–59, 76–82`: `MessageChannelReader` per chunk, `MessageResult`s never
 closed; if `MessageResult` retains a body-buffer reference, every chunk leaks a refcounted buffer.
 Also: if `loadRecordBatch` throws mid-chunk, the freshly deserialized `ArrowRecordBatch` isn't closed.
@@ -128,12 +128,12 @@ close results in `finally` regardless. This is the leak AR1's harness should cat
 map is "reused and cleared per row" — STALE-DOC: the code allocates fresh.** Either implement reuse
 (with care around defaults) or correct the memo claim.
 
-### N5 — Nested struct/sealed decode allocates list + array per row **[perf, memory]**
+### N5 — Nested struct/sealed decode allocates list + array per row **[perf, memory]** — **FIXED `5b8bcdd`**
 `ArrowFieldReader.kt:381–382` (`childReaders.map{}.toTypedArray()` per row) and `:522` (nested sealed).
 The top-level fast path reuses a `positionalArgs` array; the nested paths don't. Apply the same
 reusable-array pattern. Most obvious remaining per-row GC-pressure win on nested data.
 
-### N6 — No `allocateNew` pre-sizing on encode **[perf, memory]**
+### N6 — No `allocateNew` pre-sizing on encode **[perf, memory]** — **FIXED `e1bdf3d`**
 Every writer uses `setSafe(rowIndex, ...)` on fresh vectors; `buildArrowRoot` never pre-sizes with
 `allocateNew(n)`. Each capacity doubling reallocates and copies buffers. `data.size` is known up front
 in `createDataFrameInternal` — pre-size each vector once.
@@ -151,12 +151,12 @@ every row. Could resolve the leaf's property array once per row instead.
 `decoderCache`/`encoderFieldCache` grow monotonically per distinct generic instantiation. Fine in
 practice; document as deliberate, or bound if long-lived sessions with many ad-hoc types matter.
 
-### N10 — Recursion guard cleanup on exception **[correctness, minor]**
+### N10 — Recursion guard cleanup on exception **[correctness, minor]** — **VERIFIED-SAFE (already try/finally)**
 `ArrowSchemaBuilder.kt:99`: `ThreadLocal` in-progress set. If an exception escapes without removing
 the in-progress entry, subsequent resolutions on the same thread are poisoned. Verify removal happens
 in a `finally`.
 
-### N11 — Nested sealed structs lack `callBy` missing-column fallback **[correctness]**
+### N11 — Nested sealed structs lack `callBy` missing-column fallback **[correctness]** — **FIXED `45901d8`**
 `ArrowFieldReader.kt:520–523`: nested sealed leaf construction always uses positional `call` with a
 fresh array; unlike top-level (`SealedDecodeIterator`) and plain nested structs
 (`StructFieldValueReader`), there is no missing-with-default tolerance. A nested sealed field whose
@@ -202,7 +202,13 @@ pre-existing code, verified today, not new fixes).
 |---|---|---|---|---|
 | 2026-12-20 | V1 verified (not a fix) | — | `javap -p` on spark-connect-client-jvm_2.13-4.0.0.jar | `plan()`/`client()` public; doc claim corrected |
 | 2026-12-20 | N2 root cause identified (not a fix) | — | javap: `execute()` returns `CloseableIterator` | Fix designed in F1 |
-| | | | | |
+| 2026-12-20 | **N2 FIXED (F1)** | `d15a19a` | `ArrowStreamCancellationTest` (4 unit tests): early close, exhaustion, close-before-start, multi-chunk | `sendRelation` returns `CloseableIterator`; stream held + closed in `finish()`; `start()` failure closes stream too |
+| 2026-12-20 | **N3 FIXED (F2)** | `529ccdd` | full arrow suite green | Per-chunk `MessageChannelReader` closed in `finally`; `ArrowRecordBatch` closed if `loadRecordBatch` throws. Verified against Arrow 18.1.0 sources: body-buffer ownership transfers into the record batch (no extra close needed) |
+| 2026-12-20 | **N5 FIXED (F4)** | `5b8bcdd` | full arrow suite green | Reusable positional arrays in `StructFieldValueReader` + nested sealed leaf factories |
+| 2026-12-20 | **N6 FIXED (F5)** | `e1bdf3d` | full arrow suite green | `preSizeVectors(root, data.size)`: `setInitialCapacity` + `allocateNew` on top-level vectors |
+| 2026-12-20 | N10 VERIFIED-SAFE (no change) | — | code read `ArrowSchemaBuilder.kt:113–119` | Recursion guard already removes in-progress entry in `finally` |
+| 2026-12-20 | **N11 FIXED (F6)** | `45901d8` | `NestedSealedMissingChildTest` (pure unit): missing `label` child decodes via Kotlin default | Nested sealed reader now has the `callBy` slow path |
+| 2026-12-20 | **N1 FIXED (F9)** | `c65f140` | `ArrowStreamCancellationTest`: post-close iteration starts a fresh execution | Semantics documented on `CloseableSequence` KDoc |
 
 ---
 
