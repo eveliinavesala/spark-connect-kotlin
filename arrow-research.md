@@ -255,6 +255,18 @@ investigation (`TypeOrderEffectTest`, `GcPressureNoiseOddityTest`; CSVs `type-or
    `NestedSealedMissingChildTest`, `DecodeValidationTest`, `Sealed*Test`, `ProvidedSchemaTest`.
 6. Throughput: `BackendBenchmarkTest`/`MultiScaleBenchmarkTest` at 8k/50k, fresh JVM per backend, ≥3 repeats;
    commit CSVs; watch small-dataset regressions from per-type generation.
+   **Consumption modes must be measured separately** (added 2026-12-20): decode currently has ONE entry
+   point (`asSequence<T>()`), but three distinct consumption patterns with different JIT/allocation/cold-start
+   profiles, and existing benchmarks only cover full drain:
+   - **eager full drain** — `asSequence<T>().toList()` (what `BackendBenchmarkTest`/`MultiScaleBenchmarkTest`
+     measure today);
+   - **lazy full drain** — iterate every row without materializing (batch-at-a-time; monomorphic call sites
+     stay hot immediately — the memo's original explanation for lazy > eager);
+   - **lazy partial** — `take(n)`/`first()` (pays resolution + first batch only; also exercises the N2
+     stream-cancellation path).
+   Add explicit benchmark arms for all three (own warmups each). Constructor-call cost is identical across
+   modes, but JIT warmup and cold-start economics differ; a reflection-removal candidate that wins only in
+   one mode is not a win.
 
 Success: all correctness suites green; measurable construction-cost reduction; no metaspace growth beyond
 the existing per-KType caches; reduced position-1 sensitivity in `TypeOrderEffectTest`.
