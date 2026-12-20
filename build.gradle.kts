@@ -43,6 +43,14 @@ dependencies {
                     "version too — this constrains both to one patched version project-wide.",
             )
         }
+        implementation(libs.netty.buffer) {
+            because(
+                "Align netty-buffer with the patched netty-common (4.1.134.Final) — " +
+                    "Spark's transitive netty-buffer is 4.1.114.Final, and mixed-version netty " +
+                    "artifacts are a real incompatibility risk; keep all netty artifacts on one " +
+                    "patched line, matching the netty-common entry above.",
+            )
+        }
     }
 
     api(libs.spark.connect.client) {

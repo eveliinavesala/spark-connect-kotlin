@@ -83,8 +83,10 @@ Files (9 main + 16 test):
 - **V2 — Shaded-Arrow coupling.** **OPEN (by design, needs guard).** Unshaded Arrow 18.1.0 pinned to
   match Spark's internal Arrow; Spark version upgrades can break the bridge. No supported-versions
   matrix or multi-version CI yet.
-- **V3 — Netty mismatch.** **OPEN (confirmed).** `libs.versions.toml` pins `netty-common` 4.1.134 only;
-  no `netty-buffer` entry — stays at Spark's transitive version.
+- **V3 — Netty mismatch.** **FIXED (pending test verification).** `libs.versions.toml` now pins both
+  `netty-common` and `netty-buffer` to 4.1.134.Final; a matching `implementation` constraint in
+  build.gradle.kts forces Spark's transitive netty-buffer (4.1.114.Final) onto the patched line,
+  so all netty artifacts share one version.
 - **V4 — JDK flags.** **OPEN.** `--add-opens java.base/java.nio` for JDK 21+ not documented.
 
 ### Measurement correctness
@@ -214,6 +216,7 @@ pre-existing code, verified today, not new fixes).
 | 2026-12-20 | **javaNewInstance fast path + null-free batch specialization FIXED** | `7238824` | full arrow suite green; CSVs `20261220_2041/2042` | Fast paths use `Constructor.newInstance` when JVM arity == Kotlin arity, else KFunction.call (value-class marker fallback — caught by `ArrowCoverageTest`). Scalar readers skip `isNull` when `nullCount == 0`. 50k: decode 252→185ms, encode 84.8→71.9ms, round-trip 412→365ms |
 | 2026-12-20 | **javaNewInstance semantics guards FIXED** | `657c471` | full arrow suite green; `VarargTest` + `ConstructorExceptionUnwrapTest` | Vararg constructors rejected at resolution (measured: even the KFunction.call fallback fails for varargs — Object[]→String[] cast). InvocationTargetException unwrapped so error quality matches the kotlin-reflect path. Two-strategy design documented on `constructorInvokerOf` KDoc |
 | 2026-12-20 | Thesis compatibility verified (design note, not a fix) | — | thesis Ch. 3.2 re-read | Thesis rejects Java reflection for type/schema inference (erasure, nullability). Honored: all Kotlin-semantics decisions stay on kotlin-reflect at resolution; newInstance only performs the final mechanical constructor call with fully-materialized args. Boundary documented in `constructorInvokerOf` KDoc |
+| 2026-12-20 | N4/F7 stale external-doc claim recorded (doc correctness, not a code change) | — | code read `ArrowDecoder.kt:362, 471`; `ArrowFieldReader.kt:618` | `arrow-dataframe-memo.md` (outside the repo) claims the `callBy` argument map is "reused and cleared per row" — STALE: the code allocates a fresh `LinkedHashMap` per row on the slow path. Memo claim is wrong; correct the memo (or implement reuse, per F7's F4-measurement condition) before citing it |
 
 ---
 

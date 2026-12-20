@@ -86,6 +86,15 @@ internal abstract class ArrowDecodeIterator<T : Any>(
     var isFinished = false
         private set
 
+    /**
+     * Test-only view of the live allocator's byte count, or `null` once the
+     * allocator has been closed (released entirely). Lets allocation-leak
+     * tests assert zero residual off-heap bytes without exposing the
+     * allocator itself.
+     */
+    @PublishedApi
+    internal fun allocatedBytesForTest(): Long? = allocator?.allocatedMemory
+
     private var rowDecoder: ((Int) -> T)? = null
     private var rowCount = 0
     private var rowIndex = 0

@@ -273,6 +273,28 @@ class MultiScaleBenchmarkTest : SparkTestBase() {
             gc()
             val times = measure { df.asSequence<SpotifyTrack>().toList() }
             report("decode-only", "arrow", times, tracks.size, label)
+
+            // lazy-drain arm: decode every row without materializing a list —
+            // full decode cost, but no list allocation on top.
+            repeat(WARMUP_ROUNDS) {
+                retryOnUnavailable { df.asSequence<SpotifyTrack>().forEach { blackhole(it) } }
+            }
+            gc()
+            val drainTimes = measure { df.asSequence<SpotifyTrack>().forEach { blackhole(it) } }
+            report("decode-lazy-drain", "arrow", drainTimes, tracks.size, label)
+
+            // lazy-partial arm: early termination after n/10 rows, including
+            // the stream close that `use {}` performs.
+            val partialRows = tracks.size / 10
+            repeat(WARMUP_ROUNDS) {
+                retryOnUnavailable {
+                    df.asSequence<SpotifyTrack>().use { it.take(partialRows).toList() }
+                }
+            }
+            gc()
+            val partialTimes =
+                measure { df.asSequence<SpotifyTrack>().use { it.take(partialRows).toList() } }
+            report("decode-lazy-partial", "arrow", partialTimes, partialRows, label)
         }
     }
 
