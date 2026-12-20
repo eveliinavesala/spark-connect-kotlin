@@ -1,0 +1,179 @@
+# Object Construction & Getter Strategies for the Arrow Backend
+
+A comparison of every JVM call strategy evaluated for `spark.kotlin.arrow`'s hot paths,
+against what the package does today. Evidence: JMH harness `src/jmh/kotlin/jmh/`,
+results `test-results/jmh/steady-20261220.txt` (2026-12-20, first pass, Fork(1)).
+
+Scope: per-row **construction** (decode: Arrow row → Kotlin object) and per-row **getter
+extraction** (encode: Kotlin object → Arrow field). Everything else in the package
+(vector reads/writes, schema resolution) is already reflection-free per row or cached.
+
+---
+
+## 1. The current approach (baseline)
+
+**Decode** (`ArrowDecoder.kt`, `ArrowFieldReader.kt`):
+- Once per type: `primaryConstructor` resolved, `isAccessible = true`, parameter list
+  materialized, cached in `decoderCache: ConcurrentHashMap<KType, ResolvedConstructor>`.
+- Once per batch: one field reader per constructor parameter, resolved by column name.
+- Per row, fast path: fill a reused `Array<Any?>` positionally, then
+  `constructor.call(*args)` — **kotlin-reflect** invocation.
+- Per row, slow path (a column is missing but the parameter has a default): build a
+  `Map<KParameter, Any?>` and `constructor.callBy(map)`, which computes default-argument
+  masks and invokes the synthetic default constructor.
+
+**Encode** (`ArrowEncoder.kt`, `ArrowFieldWriter.kt`):
+- Once per type: property extractors resolved from `memberProperties`/`primaryConstructor`,
+  cached in `encoderFieldCache`.
+- Per field per row: `KProperty1.call(obj)` — again kotlin-reflect.
+
+**Why it was built this way**: `call()`/`callBy()` handle Kotlin semantics for free —
+default arguments, nullability errors, value classes, non-public members (`isAccessible`).
+Nothing else in the JDK or kotlin-reflect offers all of that in one call.
+
+**Cost**: JMH measures `KFunction.call` at ~40M ops/s (2 fields) / ~22M ops/s (15 fields);
+`KProperty1.call` at ~50M ops/s. Direct JVM calls run at ~160–400M ops/s, so the wrapper
+is the single largest remaining per-row cost after the already-completed caching work.
+
+---
+
+## 2. The strategies, one by one
+
+### 2.1 `direct` — plain Kotlin constructor call / property read
+```kotlin
+Simple2(a[0] as Int, a[1] as String)   // construction
+(row as Simple2).name                  // extraction
+```
+- **Mechanism**: ordinary JVM `invokespecial`/`invokevirtual`. This is the ceiling: JIT
+  inlines it, escape analysis can even eliminate the allocation.
+- **Role in the study**: control arm. All strategies, `direct` included, consume the same
+  boxed `Array<Any?>` input, so cast/unbox cost is identical across arms and the comparison
+  isolates *invocation* cost only.
+- **Not usable in production**: types are only known at runtime (`reified T`), so a literal
+  `Simple2(...)` call cannot be written in library code. It exists to show what "reflection
+  fully removed" would be worth.
+
+### 2.2 `javaNewInstance` — `java.lang.reflect.Constructor.newInstance`
+```kotlin
+val ctor = kotlinCtor.javaConstructor!!   // once per type
+ctor.newInstance(*args)                    // per row
+```
+- **Mechanism**: skips kotlin-reflect's `KFunction` wrapper (its argument validation,
+  callable dispatch, default-handling machinery) and invokes the JVM constructor directly.
+  On modern JDKs, reflective accessors themselves inflate into method-handle-based calls
+  after ~15 invocations, so this is not "old slow reflection".
+- **Measured**: ~1.2–1.5× faster than `KFunction.call` (59.7M vs 40.6M on Simple2;
+  27.4M vs 22.3M on Wide15; 46.0M vs 32.4M on nullable).
+- **Cannot express**: Kotlin default arguments (a JVM constructor needs every parameter;
+  defaults live in a *synthetic* constructor with a bitmask + `DefaultConstructorMarker`),
+  nullability checks (retain our `readChecked`), value classes (JVM signature uses the
+  backing type, not the boxed value class).
+- **Verdict**: cheapest possible improvement — one-line-per-call-site change, but keeps a
+  shared reflective call site (still megamorphic across types) and all fallbacks stay.
+
+### 2.3 `methodHandle` — `MethodHandle` with `invokeWithArguments`
+```kotlin
+val mh = MethodHandles.lookup().unreflectConstructor(ctor)          // once
+val spreader = mh.asSpreader(Array<Any>::class.java, arity)          // once
+spreader.invokeWithArguments(args)                                   // per row
+```
+- **Mechanism**: direct JVM linkage to the constructor; `asSpreader` expands the array.
+- **Measured**: **8M ops/s — 4–5× SLOWER than `KFunction.call`.** `invokeWithArguments`
+  performs per-call argument list adaptation (type checking, boxing decisions, array
+  processing) and is designed for dynamic-language runtimes, not hot fixed-shape calls.
+- **Verdict**: rejected as measured. MethodHandles themselves are not slow — *this
+  invocation mode* is. A production MethodHandle approach would need `invokeExact` with a
+  fixed, typed call site, which is essentially what LambdaMetafactory generates for you.
+- **Lesson recorded in the harness comments**: never use `invokeWithArguments` in a hot path.
+
+### 2.4 `lambdaMetafactory` (typed SAM) — generated direct-call lambda
+```kotlin
+fun interface TwoArgFactory { fun make(a: Int, b: String): Any }
+
+val factory = LambdaMetafactory.metafactory(
+    lookup, "make",
+    MethodType.methodType(TwoArgFactory::class.java),     // factory returns the SAM
+    samType,                                              // erased SAM signature
+    ctorMh,                                               // DIRECT constructor handle
+    instantiated,                                         // ctor's exact param types
+).target.invoke() as TwoArgFactory                        // once per type
+
+factory.make(a[0] as Int, a[1] as String)                  // per row: direct JVM call
+```
+- **Mechanism**: the JDK spins a small hidden class per type whose `make` body does the
+  casts/unboxing and calls the constructor/getter directly. After generation, every call
+  is a monomorphic `invokeinterface` that JIT inlines like handwritten code. Each type
+  gets its own class, so JIT warms them independently — no shared megamorphic call site.
+- **Measured**: **matches `direct` on every shape** — Simple2 163M vs 168M; Wide15 44.1M
+  vs 44.5M; NullableHeavy 79M vs 57M (LMF ahead; `direct`'s null-checking casts are not
+  free). Getters: ~265M vs ~50M for `KProperty1.call` (~5×).
+- **Cold start**: 2.40ms vs ~2.0ms for reflective strategies — the per-type class
+  generation costs ~0.4ms extra once, negligible except on tiny datasets.
+- **Measured constraints** (both discovered by actual benchmark failures):
+  1. The `implMethod` must be a **direct** handle. An `asSpreader` handle fails with
+     `LambdaConversionException: ... is not direct or cannot be cracked`. Therefore there
+     is **no generic `Object[]`-based LMF arm** — a typed SAM per shape (or per arity) is
+     required. The harness uses `TwoArgFactory`, `Wide15Factory`, `Nullable8Factory`.
+  2. For getters, the instantiated receiver must be the **concrete class**, not `Object`
+     ("Invalid receiver type class java.lang.Object"); the generated lambda casts.
+- **Cannot express directly**:
+  - *Default arguments*: same JVM limitation as `javaNewInstance`. Production design keeps
+    `callBy` for missing-with-default batches (rare, schema drift) — the fast path is where
+    the win matters. Alternatively bind the synthetic mask constructor with a precomputed
+    mask per batch's missing set (possible, unprototyped).
+  - *Value classes*: must call `box-impl`/`unbox-impl` (or `constructor-impl`) instead of
+    the source-level constructor; the ABI is compiler-generated — **javap-verify before
+    integrating**, not yet measured.
+  - *Non-public members*: `Lookup` needs access; `privateLookupIn` where modules allow,
+    else fall back to the current `isAccessible` reflection path.
+- **Verdict**: the candidate to integrate, behind fallbacks.
+
+### 2.5 Rejected without prototyping (assessed in research)
+- **Runtime ASM/ByteBuddy**: could specialize further (default masks, primitive-perfect
+  paths) but adds a bytecode dependency and classloader complexity. Revisit only if LMF's
+  boxing shows residual cost in production.
+- **KSP compile-time codegen**: can't run against a consumer's `reified T` at library
+  build time; requires consumer opt-in; defaults/schema-drift hard. Changes the product's
+  API/build contract, not a transparent optimization.
+- **kotlinx.serialization descriptors**: expose names/order/nullability but no constructor
+  handles or getters; a serializer-driven Arrow path would require `@Serializable` and a
+  new API, and its generated `deserialize` adds its own decoder dispatch. Also its API
+  surface and type coverage are incomplete for our needs — not a drop-in replacement.
+
+---
+
+## 3. Results summary (first pass, Fork(1); final numbers need ≥3 forks)
+
+Construction, ops/s (higher = faster):
+
+| Shape | direct | kotlinCall (today) | javaNewInstance | MH invokeWithArguments | typed LMF |
+|---|---|---|---|---|---|
+| Simple2 (2 fields) | 168M | 40.6M | 59.7M | 8.2M | **163M** |
+| Wide15 (15 fields) | 44.5M | 22.3M | 27.4M | 6.6M | **44.1M** |
+| NullableHeavy (8 nullable) | 57.3M | 32.4M | 46.0M | 7.7M | **79.0M** |
+
+Getters, ops/s: direct ~356–425M · KProperty1.call (today) ~46–52M · MethodHandle ~115–127M · LMF ~259–269M.
+
+Cold start (resolve + first call): javaNewInstance 2.05ms · kotlinCall 2.00ms · typed LMF 2.40ms.
+
+**Reading**: today's approach costs ~2–4× on construction and ~5–8× on extraction versus
+what the JVM can do. The gap splits into a Kotlin-wrapper part (recoverable cheaply with
+`javaNewInstance`) and a JVM-reflection part (recoverable fully with typed LMF).
+
+---
+
+## 4. What integration would look like (not yet implemented)
+
+1. A `FactoryCache` keyed by `KType` (alongside `decoderCache`/`encoderFieldCache`) holding
+   per-constructor LMF factories and per-getter LMF extractors, with per-arity typed SAMs
+   (arity 1..N, N = max supported constructor arity).
+2. Decode fast path: `factory.make(...)` instead of `constructor.call(*args)`. Encode:
+   LMF extractor instead of `KProperty1.call(obj)`.
+3. Fallbacks preserved: `callBy` for missing-with-default batches; current reflection for
+   value classes (until `box-impl`/`unbox-impl` verified) and non-public lookups.
+4. Correctness gates: the full arrow suite, especially `ArrowCoverageTest` (value classes,
+   sealed), `MissingColumnToleranceTest`, `NestedSealedMissingChildTest`, `DecodeValidationTest`.
+5. Throughput validation across the three consumption modes (eager `toList`, lazy full drain,
+   lazy partial) — they share call cost but differ in JIT warmup and cold-start economics.
+
+No production code has been changed; this document and the JMH harness are the only artifacts.
