@@ -268,6 +268,38 @@ investigation (`TypeOrderEffectTest`, `GcPressureNoiseOddityTest`; CSVs `type-or
    modes, but JIT warmup and cold-start economics differ; a reflection-removal candidate that wins only in
    one mode is not a win.
 
+### JMH results (2026-12-20, first pass — Fork(1), 2×1s warmup / 3×1s measurement; final numbers need ≥3 forks)
+
+Harness: `src/jmh/kotlin/jmh/` (separate source set, `./gradlew jmhRun`; results `test-results/jmh/steady-20261220.txt`).
+All strategies consume identical boxed args/rows, `direct` included.
+
+**Construction (ops/s, higher = faster):**
+| Shape | direct | kotlinCall (production) | javaNewInstance | MH invokeWithArguments | typed LambdaMetafactory |
+|---|---|---|---|---|---|
+| Simple2 | 168M | 40.6M | 59.7M | 8.2M | **163M ≈ direct** |
+| Wide15 | 44.5M | 22.3M | 27.4M | 6.6M | **44.1M ≈ direct** |
+| NullableHeavy | 57.3M | 32.4M | 46.0M | 7.7M | **79.0M ≥ direct** |
+
+**Getters (ops/s):** direct 356–425M · **KProperty1.call 46–52M** · MethodHandle invoke 115–127M · LMF 259–269M.
+
+**Cold start (ms/op):** javaNewInstance 2.05 · kotlinCall 2.00 · typed LMF 2.40 — LMF's per-type class
+generation costs ~0.4ms extra on first use, negligible beyond tiny datasets.
+
+**Findings:**
+1. **Typed LambdaMetafactory matches direct calls on every shape** — reflection-free construction is
+   achievable at ~4× (Simple2) / ~2× (Wide15) / ~2.4× (nullable) current `kotlinCall` throughput;
+   getters ~5× faster than `KProperty1.call`.
+2. `javaNewInstance` is ~1.2–1.5× faster than `kotlinCall`: part of the cost is the Kotlin reflection
+   wrapper, part is JVM reflection itself.
+3. **`MethodHandle.invokeWithArguments` is a trap** — per-call adaptation makes it 4–5× SLOWER than
+   `kotlinCall`. Any MethodHandle integration must use `invokeExact`/typed linkage, never this.
+4. Measured constraints (now in harness comments): LMF cannot use `asSpreader` handles ("not direct or
+   cannot be cracked") → typed SAMs per shape are required; LMF getters need concrete receiver types
+   (no Object receiver covariance).
+5. Production implication: a per-shape typed-SAM factory cache (mirroring `decoderCache`/`encoderFieldCache`)
+   is the design to prototype; `callBy` stays as the missing-with-default fallback; value classes need
+   `box-impl`/`unbox-impl` javap verification first (not yet measured).
+
 Success: all correctness suites green; measurable construction-cost reduction; no metaspace growth beyond
 the existing per-KType caches; reduced position-1 sensitivity in `TypeOrderEffectTest`.
 
