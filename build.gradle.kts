@@ -23,6 +23,15 @@ dependencies {
         testImplementation(libs.commons.compress) {
             because("Address security vulnerabilities CVE-2024-25710 and CVE-2024-26308")
         }
+        implementation(libs.netty.common) {
+            because(
+                "Address CVE-2024-47535 / CVE-2025-25193 (netty-common, fixed in 4.1.119+) — " +
+                    "spark-connect-client-jvm pulls an older, vulnerable netty-common (4.1.118.Final) " +
+                    "transitively via Spark Connect's gRPC transport, and arrow-memory-netty (used for " +
+                    "decoding ML predict-path Arrow batches) would otherwise pull its own transitive " +
+                    "version too — this constrains both to one patched version project-wide.",
+            )
+        }
     }
 
     api(libs.spark.connect.client) {
@@ -34,6 +43,26 @@ dependencies {
     // toSerializableKotlinListInternal(...) — same compile-time exposure reasoning as above.
     api(libs.kotlinx.serialization.core)
     implementation(libs.kotlinx.serialization.json)
+
+    // Decoding ExecutePlanResponse.arrow_batch (spark.kotlin.ml — real inference results).
+    // Pinned to 18.1.0 to match the version Spark itself uses internally (confirmed via
+    // Spark's own pom.xml's <arrow.version>) — spark-connect-client-jvm bundles Arrow too,
+    // but shaded/relocated under org.sparkproject.*, so it's not usable directly; this is
+    // our own unshaded copy of the real org.apache.arrow.* API. `implementation`, not
+    // `testImplementation`: ArrowBatchDecoder lives in src/main now, not just test spikes.
+    implementation(libs.arrow.vector)
+    // arrow-vector only brings the abstract memory-management interface
+    // (arrow-memory-core) — a concrete allocator implementation is a separate
+    // dependency by Arrow's own design. Using -netty rather than -unsafe: this
+    // pulls in io.netty:netty-common, which spark-connect-client-jvm already
+    // depends on (4.1.118.Final, vulnerable to CVE-2024-47535/CVE-2025-25193 —
+    // local-attack-vector, Windows-only DoS, fixed in 4.1.119+) — see the
+    // netty-common entry in the constraints block above, which forces the whole
+    // project to a patched version.
+    implementation(libs.arrow.memory.netty)
+
+    // Flow<FitProgress<M>> — spark.kotlin.ml's fit-progress reporting.
+    implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.testcontainers.core)

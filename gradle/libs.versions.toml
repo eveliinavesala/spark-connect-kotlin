@@ -14,6 +14,10 @@ ktlint-gradle = "14.2.0"
 
 [libraries]
 spark-connect-client = { module = "org.apache.spark:spark-connect-client-jvm_2.13", version.ref = "spark" }
+arrow-vector = { module = "org.apache.arrow:arrow-vector", version = "18.1.0" }
+arrow-memory-netty = { module = "org.apache.arrow:arrow-memory-netty", version = "18.1.0" }
+netty-common = { module = "io.netty:netty-common", version = "4.1.134.Final" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version = "1.9.0" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
 kotlinx-datetime = { module = "org.jetbrains.kotlinx:kotlinx-datetime", version.ref = "kotlinx-datetime" }
 kotlinx-serialization-core = { module = "org.jetbrains.kotlinx:kotlinx-serialization-core", version.ref = "kotlinx-serialization" }
