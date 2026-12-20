@@ -5,6 +5,7 @@ import org.apache.spark.connect.proto.ExecutePlanResponse
 import org.apache.spark.sql.Dataset
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.connect.client.CloseableIterator
 import java.io.Closeable
 import scala.collection.Iterator as ScalaIterator
 
@@ -49,18 +50,30 @@ class CloseableSequence<T : Any>
 
 /**
  * A hand-written [Iterator] replacing the previous `sequence {}` builder, so
- * that the off-heap allocator and the IPC reader can be closed explicitly via
- * [Closeable.close] (SequenceScope iterators offer no such hook). Resources
- * are opened lazily on the first [hasNext] call; [close] is idempotent and
- * safe whether iteration never started, stopped early, or ran to completion.
+ * that the off-heap allocator, the IPC reader, AND the server-side response
+ * stream can be closed explicitly via [Closeable.close] (SequenceScope
+ * iterators offer no such hook). Resources are opened lazily on the first
+ * [hasNext] call; [close] is idempotent and safe whether iteration never
+ * started, stopped early, or ran to completion.
+ *
+ * Closing (or exhausting) the iterator also cancels the server-side
+ * execution: the response iterator is a
+ * `org.apache.spark.sql.connect.client.CloseableIterator` (AutoCloseable),
+ * and [finish] closes it alongside the Arrow resources — previously the
+ * bridge narrowed it to plain `Iterator` and the server job kept running
+ * after early termination.
  */
 @PublishedApi
 internal abstract class ArrowDecodeIterator<T : Any>(
-    private val dataset: Dataset<Row>,
-    private val spark: SparkSession,
+    // Nullable solely so pure unit tests (which override openResponses and
+    // never touch Spark) can pass nulls; production subclasses always pass
+    // real instances. Only the default openResponses() dereferences them.
+    private val dataset: Dataset<Row>?,
+    private val spark: SparkSession?,
 ) : Iterator<T>, Closeable {
     private var allocator: RootAllocator? = null
     private var ipcReader: ConcatenatingIpcReader? = null
+    private var responseStream: CloseableIterator<ExecutePlanResponse>? = null
     private var started = false
 
     /** True once the stream is exhausted or [close] was called. */
@@ -73,6 +86,15 @@ internal abstract class ArrowDecodeIterator<T : Any>(
 
     /** Resolves the per-row decode function for one fresh record batch. */
     protected abstract fun resolveRowDecoder(root: org.apache.arrow.vector.VectorSchemaRoot): (Int) -> T
+
+    /**
+     * Opens the server-side response stream. Seam for tests: a subclass can
+     * override this to supply a recording `CloseableIterator` without any
+     * Spark session, letting stream-cancellation be verified as a pure unit
+     * test (no container).
+     */
+    protected open fun openResponses(): CloseableIterator<ExecutePlanResponse> =
+        ArrowConnectBridge.sendRelation(spark!!, ArrowConnectBridge.relationOf(dataset!!))
 
     override fun hasNext(): Boolean {
         if (isFinished) return false
@@ -100,14 +122,21 @@ internal abstract class ArrowDecodeIterator<T : Any>(
 
     private fun start() {
         val alloc = RootAllocator(Long.MAX_VALUE)
+        var stream: CloseableIterator<ExecutePlanResponse>? = null
         try {
-            val relation = ArrowConnectBridge.relationOf(dataset)
-            val responses = ArrowConnectBridge.sendRelation(spark, relation)
-            ipcReader = ConcatenatingIpcReader(alloc, chunksOf(responses))
+            stream = openResponses()
+            ipcReader = ConcatenatingIpcReader(alloc, chunksOf(stream))
         } catch (t: Throwable) {
-            alloc.close()
+            // Close whatever was obtained, in reverse order; both closes run
+            // even if the first throws.
+            try {
+                stream?.close()
+            } finally {
+                alloc.close()
+            }
             throw t
         }
+        responseStream = stream
         allocator = alloc
         started = true
     }
@@ -121,9 +150,14 @@ internal abstract class ArrowDecodeIterator<T : Any>(
         try {
             ipcReader?.close()
         } finally {
-            allocator?.close()
-            ipcReader = null
-            allocator = null
+            try {
+                responseStream?.close()
+            } finally {
+                allocator?.close()
+                ipcReader = null
+                responseStream = null
+                allocator = null
+            }
         }
     }
 }

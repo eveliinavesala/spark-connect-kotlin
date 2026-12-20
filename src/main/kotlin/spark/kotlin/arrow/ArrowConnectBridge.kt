@@ -5,8 +5,8 @@ import org.apache.spark.connect.proto.Plan
 import org.apache.spark.connect.proto.Relation
 import org.apache.spark.sql.Dataset
 import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.connect.client.CloseableIterator
 import org.apache.spark.sql.connect.client.SparkConnectClient
-import scala.collection.Iterator
 
 /**
  * Access points to Spark Connect's client internals. No reflection needed:
@@ -35,5 +35,5 @@ internal object ArrowConnectBridge {
     fun sendRelation(
         session: SparkSession,
         relation: Relation,
-    ): Iterator<ExecutePlanResponse> = clientOf(session).execute(Plan.newBuilder().setRoot(relation).build())
+    ): CloseableIterator<ExecutePlanResponse> = clientOf(session).execute(Plan.newBuilder().setRoot(relation).build())
 }
