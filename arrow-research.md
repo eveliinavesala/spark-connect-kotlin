@@ -337,6 +337,63 @@ then re-measure — the remaining overhead LMF would address may shrink accordin
 complexity for marginal gain over the above, and it forfeits Kotlin semantics (null checks, defaults,
 error messages) that the current design gets for free.
 
-## 8. What this agenda deliberately does not cover
+---
+
+## 8. Non-tabular payloads: images, tensors, embeddings (design-forward section)
+
+Added 2026-12-20. The invocation optimization work (javaNewInstance, LMF research) targets
+**tabular** data: many scalar fields per row, constructor/getter cost dominates. Non-tabular
+workloads — images, feature vectors, **embeddings** — invert that cost model, and the arrow
+package must be designed for them explicitly rather than assumed covered.
+
+### Cost model inversion
+| Cost center | Tabular | Images / vectors / embeddings |
+|---|---|---|
+| Constructor/getter invocation | dominant (optimized) | negligible |
+| Scalar reads/writes | significant | negligible |
+| **Element boxing** | minor | **dominant if `List<Double>`** — each element becomes a boxed object (~24 B + GC) vs 4–8 B primitive |
+| Memory footprint | moderate | large raw buffers; single-batch encoding doubles it (R3) |
+| gRPC message ceiling | rarely hit | hit fast (hundreds of 512×512-float images ≈ hundreds of MB in one message) |
+| Copies (`toByteArray` per chunk, IPC serialization) | small | large |
+
+### Confirmed gaps (code-verified 2026-12-20)
+1. **Primitive arrays unsupported.** `DoubleArray`/`FloatArray`/`IntArray`/`LongArray` are not
+   handled anywhere in the arrow package. `resolveArrowFieldMapping` derives element types from
+   generic type arguments; primitive arrays have none (same structural issue ByteArray needed its
+   own branch for). `data class Image(val pixels: DoubleArray)` fails at schema build today.
+2. **`List<Double>` workaround is a trap** for this workload: full per-element boxing, exactly the
+   cost that dominates here. Never recommended for vectors/embeddings.
+3. **ByteArray works** (`VarBinaryVector`) but pushes element encode/decode onto the caller and
+   loses columnar semantics (no Spark-side vector ops without unpacking).
+4. **Single-batch encoding (R3)** and **chunk heap copies (N7)** hurt much more at these sizes.
+5. **Decode side is already good**: Spark ML's Vector UDT arrives columnar
+   (`type`/`size`/`indices`/`values` struct — handled by `ml/ArrowBatchDecoder`), unboxed. The gap
+   is the **encode side**: getting feature vectors INTO Spark efficiently from Kotlin.
+
+### Design requirements (future work, no implementation yet)
+- **D1 — Primitive-array writers/readers.** `DoubleArray`/`FloatArray`/`IntArray`/`LongArray` →
+  `Float8Vector`/`Float4Vector`/`IntVector`/`BigIntVector` with zero-boxing bulk writes (Arrow has
+  bulk/buffer paths; per-element `setSafe` loops are the fallback, not the design). Special-case at
+  schema resolution the same way ByteArray already is. Round-trip tests + allocation comparison
+  against `List<Double>` (the boxing trap must be measured, not just asserted).
+- **D2 — Batched encoding (F11) is required for this workload class**, not optional: record-batching
+  lifts both the gRPC ceiling and the 2× memory issue for large payloads.
+- **D3 — Zero-copy chunk decode (N7)** gains importance with payload size.
+- **D4 — Embeddings are the same shape as feature vectors** (`FloatArray`/`DoubleArray` columns, or
+  `List<FloatArray>` for batched embeddings) — no separate mechanism needed once D1 lands; verify
+  `List<DoubleArray>` nested composition explicitly.
+- **D5 — ML Vector UDT interop**: decide whether Kotlin-side `FloatArray` columns should map to
+  Spark ML `Vector` directly (UDT struct shape, already decoded) or stay plain arrays with
+  `VectorAssembler` as the bridge (current pattern). Design decision, not assumed.
+- **D6 — Benchmark coverage**: add a vector-payload workload (e.g. 1k rows × 1024-float embeddings)
+  to the benchmark suite so this class has its own numbers — tabular CSVs say nothing about it.
+
+### Sequencing
+D1 → D6 (measure) → D2 → D3. D5 is a design decision to make alongside D1. D1 is the ML-relevant
+arrow feature; invocation work is done for tabular and does not need revisiting for this class.
+
+---
+
+## 9. What this agenda deliberately does not cover
 - `spark.kotlin.reflect`/`serialization` (thesis backends): baselines only.
 - ML-specific silent-correctness work: `ml-research.md` (but note N2's fix pattern is shared with ML O1).
