@@ -1,0 +1,7 @@
+timestamp,scale,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20261220_2136,8k,serialize,decode-only,8582,3,7,125.9,97.1,134.4,68154
+20261220_2136,50k,serialize,decode-only,50000,3,7,366.0,313.0,384.7,136610
+20261220_2136,8k,reflect,round-trip,8582,3,7,259.2,231.2,298.0,33115
+20261220_2136,50k,reflect,round-trip,50000,3,7,1120.1,1046.5,1246.8,44638
+20261220_2136,8k,arrow,round-trip,8582,3,7,85.1,76.0,100.7,100848
+20261220_2136,50k,arrow,round-trip,50000,3,7,366.0,325.1,466.6,136617

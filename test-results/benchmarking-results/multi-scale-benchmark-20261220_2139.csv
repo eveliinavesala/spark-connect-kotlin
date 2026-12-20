@@ -1,0 +1,12 @@
+timestamp,scale,backend,workload,n_rows,warmup_rounds,measure_rounds,median_ms,min_ms,max_ms,rows_per_sec_median
+20261220_2139,50k,arrow,decode-lazy-partial,5000,3,7,150.2,132.6,231.1,33282
+20261220_2139,8k,serialize,encode-only,8582,3,7,19.1,16.7,43.5,449679
+20261220_2139,50k,serialize,encode-only,50000,3,7,90.8,81.3,132.4,550525
+20261220_2139,8k,reflect,decode-only,8582,3,7,154.2,129.0,258.4,55665
+20261220_2139,50k,reflect,decode-only,50000,3,7,719.4,699.8,778.9,69497
+20261220_2139,8k,arrow,encode-only,8582,3,7,9.9,8.4,25.9,866914
+20261220_2139,50k,arrow,encode-only,50000,3,7,64.8,61.0,71.6,772032
+20261220_2139,8k,serialize,round-trip,8582,3,7,131.0,103.4,137.9,65510
+20261220_2139,50k,serialize,round-trip,50000,3,7,561.7,531.3,641.4,89020
+20261220_2139,8k,reflect,encode-only,8582,3,7,32.3,29.4,66.0,265385
+20261220_2139,50k,reflect,encode-only,50000,3,7,160.9,154.2,209.5,310723
