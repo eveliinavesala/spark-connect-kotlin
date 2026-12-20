@@ -148,6 +148,17 @@ internal fun <T> KFunction<T>.fastJavaConstructor(): java.lang.reflect.Construct
  *   unwrap keeps visible with their original type and message.
  *
  * All of this is chosen ONCE per resolved constructor, never per row.
+ *
+ * THESIS COMPATIBILITY (2026-12-20): the thesis rejects Java reflection for
+ * type/schema INFERENCE (generic erasure, no nullability metadata, no Kotlin
+ * construct semantics). That boundary is honored here: every Kotlin-semantics
+ * decision — KType resolution, parameter names, nullability, optional/default
+ * detection, sealed/value-class handling — is made by kotlin-reflect at
+ * resolution time. newInstance is used only for the final mechanical JVM
+ * constructor call with a fully-materialized, already-type-checked argument
+ * array, where no Kotlin metadata remains to be lost. The two genuine runtime
+ * differences (InvocationTargetException wrapping, vararg ABI) are guarded:
+ * unwrapped here, and varargs rejected at resolution.
  */
 internal fun constructorInvokerOf(
     kFunction: KFunction<*>,
