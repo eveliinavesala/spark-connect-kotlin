@@ -3,6 +3,7 @@ import org.gradle.api.file.DuplicatesStrategy
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.kapt)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.shadow)
     alias(libs.plugins.detekt)
@@ -14,6 +15,16 @@ plugins {
 group = "io.github.eveliinavesala" // JitPack rewrites this to com.github.eveliinavesala at serve time,
 // but Gradle still wants a real group for the generated POM.
 version = "0.1.0"
+
+// "jmh" source set — created BEFORE the dependencies block so its
+// configurations (jmhImplementation, kaptJmh) exist when referenced there.
+sourceSets {
+    create("jmh") {
+        kotlin.srcDir("src/jmh/kotlin")
+        compileClasspath += sourceSets.main.get().output + configurations.runtimeClasspath.get()
+        runtimeClasspath += output + compileClasspath
+    }
+}
 
 dependencies {
     constraints {
@@ -69,6 +80,10 @@ dependencies {
     testImplementation(libs.testcontainers.junit.jupiter)
     testRuntimeOnly(libs.junit.jupiter.engine)
 
+    // JMH microbenchmark harness (jmh source set only — never on main/test/published classpaths)
+    "jmhImplementation"(libs.jmh.core)
+    "kaptJmh"(libs.jmh.generator.annprocess)
+
     // Delta Lake for Unity Catalog tests
     testImplementation(libs.delta.lake)
 }
@@ -87,6 +102,10 @@ tasks.processResources {
 //              Depends on demo output + test output (for SparkTestBase) + test runtime deps.
 //              Run with: ./gradlew demoTest
 //              NOT included in ./gradlew test (library tests only).
+//
+// "jmh"      — JMH microbenchmarks (constructor/getter call strategies).
+//              Depends on main output + runtime deps. Not part of any published
+//              artifact, `test`, or `benchmark` task. Run with: ./gradlew jmhRun
 sourceSets {
     create("demo") {
         kotlin.srcDir("src/demo/kotlin")
@@ -216,6 +235,21 @@ tasks.register<Test>("benchmark") {
         events("passed", "failed")
         showStandardStreams = true
     }
+}
+
+// JMH microbenchmarks — run with ./gradlew jmhRun (add -PjmhArgs="regex -prof gc …").
+// Measures per-row reflective constructor/getter strategies vs direct JVM calls;
+// results land under build/jmh-results-*.txt. Purely measurement tooling.
+tasks.register<JavaExec>("jmhRun") {
+    description = "Runs the JMH microbenchmarks from the jmh source set (args via -PjmhArgs=\"…\")."
+    group = "verification"
+    dependsOn("jmhClasses")
+    mainClass = "org.openjdk.jmh.Main"
+    classpath = sourceSets["jmh"].runtimeClasspath
+    jvmArgs("--add-opens=java.base/java.nio=ALL-UNNAMED")
+    args = ((project.findProperty("jmhArgs") as String?) ?: "")
+        .split(" ")
+        .filter { it.isNotBlank() }
 }
 
 kotlin {
