@@ -1,0 +1,345 @@
+package spark.kotlin.arrow
+
+import org.apache.arrow.vector.VectorSchemaRoot
+import org.apache.spark.sql.Dataset
+import org.apache.spark.sql.Row
+import org.apache.arrow.vector.VarCharVector
+import org.apache.spark.sql.SparkSession
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.reflect.KClass
+import kotlin.reflect.KFunction
+import kotlin.reflect.KParameter
+import kotlin.reflect.KType
+import kotlin.reflect.full.createType
+import kotlin.reflect.full.isSubclassOf
+import kotlin.reflect.full.primaryConstructor
+import kotlin.reflect.jvm.isAccessible
+import kotlin.reflect.jvm.jvmErasure
+
+/**
+ * Everything resolved once per KType, cached in a ConcurrentHashMap --
+ * matching ReflectionCache's own established pattern. Real bug caught here,
+ * found only after the row-loop O(n) issue was pointed out directly: caching
+ * the constructor alone was NOT enough -- constructor.parameters was still
+ * being called INSIDE the row loop, once per row (8582 times for the
+ * benchmark dataset), rather than materialized once outside it.
+ * KFunction.parameters is not guaranteed to be a free field read; if it
+ * recomputes anything on each access, that cost multiplies with every row --
+ * the same class of mistake the outer-caching fix was supposed to
+ * eliminate, just one level deeper. Fixed by materializing the parameter
+ * list as a plain List<KParameter> here, once, and never calling
+ * .parameters again anywhere in the row loop.
+ *
+ * @PublishedApi internal, not private -- referenced from the decode
+ * iterators, which are themselves called from an inline function (the same
+ * rule that required @PublishedApi on resolveConstructor applies to types
+ * too, not just functions).
+ */
+@PublishedApi
+internal class ResolvedConstructor<T>(
+    val constructor: KFunction<T>,
+    val parameters: List<KParameter>,
+    val paramNames: List<String>,
+)
+
+private val decoderCache = ConcurrentHashMap<KType, ResolvedConstructor<*>>()
+
+@PublishedApi
+@Suppress("UNCHECKED_CAST")
+internal fun <T : Any> resolveConstructor(kType: KType): ResolvedConstructor<T> =
+    decoderCache.getOrPut(kType) {
+        val kClass = kType.jvmErasure
+        val constructor =
+            (kClass.primaryConstructor as? KFunction<T>)
+                ?.also { it.isAccessible = true }
+                ?: error("asSequence (v1) requires a primary constructor on ${kClass.simpleName}")
+        val parameters = constructor.parameters
+        // Pair/Triple's real constructor parameter names are first/second/
+        // third, but the actual Arrow column names are _1/_2/_3 (matching
+        // Scala's own tuple convention, confirmed from AgnosticEncoder.scala
+        // -- the same mapping ArrowEncoder's top-level Pair/Triple branch
+        // and ArrowSchemaBuilder's structChildren() already use). Without
+        // this, top-level Pair/Triple decode would look for a column named
+        // "first" that never exists.
+        val paramNames =
+            when (kClass) {
+                Pair::class -> listOf("_1", "_2")
+                Triple::class -> listOf("_1", "_2", "_3")
+                else -> parameters.map { it.name!! }
+            }
+        ResolvedConstructor(constructor, parameters, paramNames)
+    } as ResolvedConstructor<T>
+
+/**
+ * Dataset<Row> straight to a lazy [CloseableSequence]<T>, reading ArrowBatch
+ * bytes directly off the wire and building each object via reflective
+ * constructor.call()/callBy(argsMap) -- or, for a top-level
+ * List/Set/Map/Array as T itself, reading the single "value" column
+ * directly with no constructor call at all (there's no constructor to
+ * call: the decoded row IS the reader's result, not something to wrap).
+ *
+ * Named to match Kotlin's own stdlib convention, not invented vocabulary:
+ * "asX" is a lazy, cheap view (Iterable.asSequence(), Array.asList()),
+ * "toX" is an eager, allocating conversion (Sequence.toList()). This is
+ * genuinely an asX -- nothing is decoded until the caller iterates, and no
+ * network traffic or allocator allocation happens before the first
+ * hasNext(). Callers who want the whole result materialized use Kotlin's
+ * own, already-known Sequence<T>.toList() directly: df.asSequence<T>().toList().
+ *
+ * **Resources.** The sequence holds an off-heap Arrow allocator and the
+ * server stream; both are released when iteration runs to exhaustion. If you
+ * stop early (`.take(n)`, `.first()`, an exception mid-iteration), wrap the
+ * call in `use { }` so the resources are still released -- see
+ * [CloseableSequence]. Each fresh iteration re-executes the query.
+ */
+inline fun <reified T : Any> Dataset<Row>.asSequence(): CloseableSequence<T> {
+    val kType = kotlin.reflect.typeOf<T>()
+    val kClass = kType.jvmErasure
+    // Top-level List<T>/Set<T>/Map<K,V>/Array<T> as T itself -- a collection
+    // type has no primary constructor to call (List/Map are interfaces);
+    // the decoded row IS the single "value" column's content. Matches Spark's
+    // own real "value" column convention, confirmed directly from
+    // Encoder.scala's scaladoc.
+    if (kClass.java.isArray || kClass.isSubclassOf(Collection::class) || kClass.isSubclassOf(Map::class)) {
+        return CloseableSequence { SingleValueDecodeIterator(this, this.sparkSession(), kType) }
+    }
+    // Top-level sealed class: the flattened-union columns that
+    // createDataFrame(listOf<Sealed>(...)) produces (union of leaf
+    // properties + a non-nullable "_type" discriminator), dispatched
+    // per row on the discriminator value.
+    if (kClass.isSealed) {
+        return CloseableSequence { SealedDecodeIterator(this, this.sparkSession(), kClass) }
+    }
+    val resolved = resolveConstructor<T>(kType)
+    return CloseableSequence { ConstructorDecodeIterator(this, this.sparkSession(), resolved) }
+}
+
+/**
+ * Decode path for a top-level List/Set/Map/Array as T itself: one column,
+ * always named "value", no constructor call at all -- the reader's own
+ * result IS the decoded row. No missing-column tolerance needed: a single
+ * required column has no "optional" concept, same reasoning as Pair/Triple's
+ * components.
+ */
+@PublishedApi
+internal class SingleValueDecodeIterator<T : Any>(
+    dataset: Dataset<Row>,
+    spark: SparkSession,
+    private val kType: KType,
+) : ArrowDecodeIterator<T>(dataset, spark) {
+    override fun resolveRowDecoder(root: VectorSchemaRoot): (Int) -> T {
+        val valueReader = resolveFieldReader(root.getVector("value"), kType)
+        return { rowIndex ->
+            @Suppress("UNCHECKED_CAST")
+            valueReader.read(rowIndex) as T
+        }
+    }
+}
+
+@PublishedApi
+internal class ConstructorDecodeIterator<T : Any>(
+    dataset: Dataset<Row>,
+    spark: SparkSession,
+    private val resolved: ResolvedConstructor<T>,
+) : ArrowDecodeIterator<T>(dataset, spark) {
+    override fun resolveRowDecoder(root: VectorSchemaRoot): (Int) -> T {
+        val constructor = resolved.constructor
+        val parameters = resolved.parameters // materialized ONCE, never re-accessed via .parameters
+        val paramNames = resolved.paramNames
+        val numParams = parameters.size
+        val availableColumns = root.schema.fields.map { it.name }.toSet()
+
+        // Resolved ONCE per batch: for each parameter, first check whether
+        // its column genuinely exists in THIS schema at all -- not just look
+        // it up and hope. A null entry means "genuinely missing column,
+        // parameter has a default value" -- schema drift between versions,
+        // decoded fine as long as the Kotlin field declares a fallback. A
+        // missing column with NO default fails right here, once per batch,
+        // naming the column and what's actually present -- not a confusing
+        // failure deep inside per-row decode.
+        val fieldReaders: List<ArrowFieldValueReader?> =
+            parameters.mapIndexed { i, param ->
+                val columnName = paramNames[i]
+                if (columnName !in availableColumns) {
+                    if (param.isOptional) {
+                        null
+                    } else {
+                        error(
+                            "asSequence: required column '$columnName' (parameter " +
+                                "'${param.name}') is missing from the actual schema and has no " +
+                                "default value to fall back to. Columns present: $availableColumns",
+                        )
+                    }
+                } else {
+                    resolveFieldReader(root.getVector(columnName), param.type)
+                }
+            }
+
+        // Fast/slow path split (same as the pre-iterator design): every
+        // fieldReaders[i] was resolved BY NAME (root.getVector(paramNames[i])),
+        // so it always corresponds to constructor parameter i regardless of
+        // the physical column order in the schema. When no column is missing
+        // this batch (the common case), positional call() is exactly as
+        // name-resilient as callBy would have been, just without callBy's
+        // per-row keyword-matching cost. Only a batch that genuinely has a
+        // missing-with-default column needs callBy's map-based omission.
+        val hasMissingOptionals = fieldReaders.any { it == null }
+
+        return if (!hasMissingOptionals) {
+            val positionalArgs = arrayOfNulls<Any?>(numParams)
+            ({ rowIndex: Int ->
+                for (i in 0 until numParams) {
+                    positionalArgs[i] = readChecked(fieldReaders[i]!!, rowIndex, i)
+                }
+                constructor.call(*positionalArgs)
+            })
+        } else {
+            ({ rowIndex: Int ->
+                val fallbackArgs = LinkedHashMap<KParameter, Any?>(numParams)
+                for (i in 0 until numParams) {
+                    val fieldReader = fieldReaders[i]
+                    if (fieldReader != null) {
+                        fallbackArgs[parameters[i]] = readChecked(fieldReader, rowIndex, i)
+                    }
+                    // fieldReader == null: genuinely missing column, parameter
+                    // confirmed optional above -- omitted on purpose so callBy
+                    // substitutes the Kotlin default.
+                }
+                constructor.callBy(fallbackArgs)
+            })
+        }
+    }
+
+    /**
+     * A null in a column backing a NON-nullable Kotlin parameter used to
+     * reach constructor.call(null) and surface as an unclear reflection
+     * error; checked here instead, naming the column, the row, and the
+     * parameter. Value classes wrap this too (their backing type parameter
+     * drives nullability).
+     */
+    private fun readChecked(
+        reader: ArrowFieldValueReader,
+        rowIndex: Int,
+        paramIndex: Int,
+    ): Any? {
+        val value = reader.read(rowIndex)
+        if (value == null) {
+            val param = resolved.parameters[paramIndex]
+            if (!param.type.isMarkedNullable) {
+                error(
+                    "asSequence: column '${resolved.paramNames[paramIndex]}' is null at row $rowIndex, but parameter " +
+                        "'${param.name}' is non-nullable (${param.type}). Make the parameter nullable or give it a default.",
+                )
+            }
+        }
+        return value
+    }
+}
+
+/**
+ * Top-level sealed class decode: reads the non-nullable "_type"
+ * discriminator first, then constructs THAT row's leaf using only its own
+ * constructor parameters, each resolved by column name (a column missing
+ * from the data tolerates a Kotlin default via callBy, like the plain
+ * constructor path; otherwise it fails naming the column and the leaf).
+ * Mirrors SealedClassFieldValueReader's logic minus the struct wrapper.
+ */
+@PublishedApi
+internal class SealedDecodeIterator<T : Any>(
+    dataset: Dataset<Row>,
+    spark: SparkSession,
+    private val kClass: KClass<*>,
+) : ArrowDecodeIterator<T>(dataset, spark) {
+    override fun resolveRowDecoder(root: VectorSchemaRoot): (Int) -> T {
+        val availableColumns = root.schema.fields.map { it.name }.toSet()
+        require("_type" in availableColumns) {
+            "asSequence: sealed class ${kClass.simpleName} requires a '_type' discriminator column; " +
+                "columns present: $availableColumns"
+        }
+        val typeVector = root.getVector("_type")
+        require(typeVector is VarCharVector) {
+            "asSequence: '_type' discriminator must be a string column, got ${typeVector::class.simpleName}"
+        }
+        val typeReader = resolveFieldReader(typeVector, String::class.createType())
+
+        val leafFactories: Map<String, (Int) -> T> =
+            kClass.allArrowLeafSubclasses().associate { leaf ->
+                val label = leaf.sealedLabel()
+                val objectInstance = leaf.objectInstance
+                if (objectInstance != null) {
+                    @Suppress("UNCHECKED_CAST")
+                    label to ({ _: Int -> objectInstance as T })
+                } else {
+                    val constructor =
+                        (leaf.primaryConstructor as? KFunction<T>)
+                            ?.also { it.isAccessible = true }
+                            ?: error("asSequence requires a primary constructor on sealed leaf $label")
+                    val parameters = constructor.parameters
+                    val readers: List<ArrowFieldValueReader?> =
+                        parameters.map { param ->
+                            val columnName = param.name!!
+                            if (columnName !in availableColumns) {
+                                if (param.isOptional) {
+                                    null
+                                } else {
+                                    error(
+                                        "asSequence: required column '$columnName' (parameter '${param.name}' of leaf " +
+                                            "$label) is missing from the actual schema and has no default value to " +
+                                            "fall back to. Columns present: $availableColumns",
+                                    )
+                                }
+                            } else {
+                                resolveFieldReader(root.getVector(columnName), param.type)
+                            }
+                        }
+                    if (readers.any { it == null }) {
+                        label to ({ rowIndex: Int ->
+                            val args = LinkedHashMap<KParameter, Any?>(parameters.size)
+                            for (i in parameters.indices) {
+                                val reader = readers[i]
+                                if (reader != null) args[parameters[i]] = readChecked(reader, rowIndex, parameters[i], label)
+                            }
+                            constructor.callBy(args)
+                        })
+                    } else {
+                        val positionalArgs = arrayOfNulls<Any?>(parameters.size)
+                        label to ({ rowIndex: Int ->
+                            for (i in parameters.indices) {
+                                positionalArgs[i] = readChecked(readers[i]!!, rowIndex, parameters[i], label)
+                            }
+                            constructor.call(*positionalArgs)
+                        })
+                    }
+                }
+            }
+
+        return { rowIndex: Int ->
+            val typeName =
+                typeReader.read(rowIndex) as? String
+                    ?: error("asSequence: '_type' discriminator is null at row $rowIndex")
+            val factory =
+                leafFactories[typeName]
+                    ?: error(
+                        "asSequence: unknown sealed leaf type '$typeName' for ${kClass.simpleName}; " +
+                            "known leaves: ${leafFactories.keys}",
+                    )
+            factory(rowIndex)
+        }
+    }
+
+    private fun readChecked(
+        reader: ArrowFieldValueReader,
+        rowIndex: Int,
+        param: KParameter,
+        leafLabel: String,
+    ): Any? {
+        val value = reader.read(rowIndex)
+        if (value == null && !param.type.isMarkedNullable) {
+            error(
+                "asSequence: column '${param.name}' (leaf $leafLabel) is null at row $rowIndex, but the parameter " +
+                    "is non-nullable (${param.type}). Make it nullable or give it a default.",
+            )
+        }
+        return value
+    }
+}
