@@ -212,6 +212,7 @@ pre-existing code, verified today, not new fixes).
 | 2026-12-20 | First-run sensitivity explained (research, not a fix) | `b3d4148` | `TypeOrderEffectTest` + same-type control + `GcPressureNoiseOddityTest` | Position-1 penalty is type-switching/JIT inline-cache pollution, not GC (`gcCountDelta=0`), not warmup. Motivates RQ-REFLECT (§6) |
 | 2026-12-20 | Erased-SAM generalization disproven (research) | harness `401a631`+ | JMH: two linkage failures logged in `build/jmh-results-erased.txt` | LMF cannot do erased SAMs (no primitive unboxing; asType handles not direct). Typed-LMF win is real but production-general only via codegen. Pragmatic next: `javaNewInstance` fast path + batch-level specialization (§7) |
 | 2026-12-20 | **javaNewInstance fast path + null-free batch specialization FIXED** | `7238824` | full arrow suite green; CSVs `20261220_2041/2042` | Fast paths use `Constructor.newInstance` when JVM arity == Kotlin arity, else KFunction.call (value-class marker fallback — caught by `ArrowCoverageTest`). Scalar readers skip `isNull` when `nullCount == 0`. 50k: decode 252→185ms, encode 84.8→71.9ms, round-trip 412→365ms |
+| 2026-12-20 | **javaNewInstance semantics guards FIXED** | `657c471` | full arrow suite green; `VarargTest` + `ConstructorExceptionUnwrapTest` | Vararg constructors rejected at resolution (measured: even the KFunction.call fallback fails for varargs — Object[]→String[] cast). InvocationTargetException unwrapped so error quality matches the kotlin-reflect path. Two-strategy design documented on `constructorInvokerOf` KDoc |
 
 ---
 
