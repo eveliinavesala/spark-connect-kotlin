@@ -28,28 +28,10 @@ import kotlin.reflect.jvm.javaConstructor
 import kotlin.reflect.jvm.jvmErasure
 
 /**
- * One reader per field, bound to a specific (vector, target Kotlin type)
- * pair at construction time -- matching Spark's own ArrowDeserializer.scala
- * exactly: `(encoder, data) match { ... }` builds one dedicated
- * LeafFieldDeserializer subclass per case, resolved once per field, with a
- * monomorphic value(i) call site. Confirmed via three separate isolation
- * tests (ParseVsConstructTest, ReadVsConvertTest, ConvertVsCallByTest) that
- * a generic per-call dispatch through convertSparkValueToKotlin -- built
- * for the Row-based reflect/ decode path, not this one -- was the real,
- * dominant cost, not Arrow parsing or construction itself.
- *
- * Char/Enum/value-class-wrapping-a-supported-primitive need NO new Arrow
- * vector type at all -- they already flow through String/Int/etc. vectors
- * (matching ValueConverters.kt's own encode-side conversions), only the
- * reader needs to know how to convert back. Short/Byte/Float/BigDecimal
- * now have their own dedicated vector types too (SmallIntVector,
- * TinyIntVector, Float4Vector, DecimalVector) -- BigDecimal's reader
- * normalizes to whatever scale the vector was built with
- * (DECIMAL_SCALE = 18, matching Spark's DecimalType.SYSTEM_DEFAULT), so
- * round-trip correctness for BigDecimal has to be checked by numeric
- * value (compareTo() == 0), not equals() -- the same real, deliberate
- * consequence DecimalFieldWriter's own doc comment explains.
- **/
+ * Reads Kotlin values directly from Arrow vectors without intermediate Spark Row conversion.
+ * Resolving a reader once per field removes repeated type dispatch from row decoding;
+ * the target Kotlin type determines how the vector representation is converted.
+ */
 internal fun interface ArrowFieldValueReader {
     fun read(rowIndex: Int): Any?
 }
@@ -89,7 +71,7 @@ private class DoubleFieldValueReader(
     override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
-/** SmallIntVector.get(index): Short -- read direction of ShortFieldWriter, same confirmation basis (structural analogy to already-proven IntVector/BigIntVector/TinyIntVector). */
+/** Reads signed 16-bit values from [SmallIntVector] as Kotlin [Short]. */
 private class ShortFieldValueReader(
     private val vector: SmallIntVector,
     private val assumeNonNull: Boolean = false,
@@ -97,7 +79,7 @@ private class ShortFieldValueReader(
     override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
-/** TinyIntVector.get(index): Byte -- already confirmed directly in the ml/ package's ArrowBatchDecoder (Vector/Matrix UDT's "type" discriminator field). */
+/** Reads signed 8-bit values from [TinyIntVector] as Kotlin [Byte]. */
 private class ByteFieldValueReader(
     private val vector: TinyIntVector,
     private val assumeNonNull: Boolean = false,
@@ -105,7 +87,7 @@ private class ByteFieldValueReader(
     override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
-/** Float4Vector.get(index): Float -- already confirmed directly in the ml/ package's ArrowBatchDecoder (ALS's FloatType prediction column). */
+/** Reads single-precision values from [Float4Vector] as Kotlin [Float]. */
 private class FloatFieldValueReader(
     private val vector: Float4Vector,
     private val assumeNonNull: Boolean = false,
@@ -113,7 +95,7 @@ private class FloatFieldValueReader(
     override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
 }
 
-/** DecimalVector.getObject(index): BigDecimal -- returns a value scaled to whatever DECIMAL_SCALE the vector was built with (18), regardless of the original Kotlin value's own scale. See DecimalFieldWriter's doc comment for why this is a real, deliberate consequence, not a bug. */
+/** Reads [DecimalVector] values at the vector's scale, matching the scale applied during encoding. */
 private class DecimalFieldValueReader(
     private val vector: DecimalVector,
     private val assumeNonNull: Boolean = false,
@@ -121,11 +103,7 @@ private class DecimalFieldValueReader(
     override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.getObject(rowIndex)
 }
 
-/**
- * DateDayVector.get(index): Int (days since epoch) -> LocalDate.ofEpochDay.
- * Plain, non-nullable Int->Long widening, no elvis operator or fallback
- * cast anywhere in this conversion.
- */
+/** Converts Arrow epoch-day values to [LocalDate], reversing the day-resolution encoding. */
 private class LocalDateFieldValueReader(
     private val vector: DateDayVector,
     private val assumeNonNull: Boolean = false,
@@ -135,18 +113,8 @@ private class LocalDateFieldValueReader(
 }
 
 /**
- * TimeStampMicroTZVector.get(index): Long (microseconds since epoch) ->
- * Instant.ofEpochSecond(seconds, nanoAdjustment). Instant.ofEpochSecond's
- * two-arg overload is documented to correctly normalize a negative or
- * out-of-range nanoAdjustment on its own, so integer division/remainder
- * truncating toward zero for a negative `micros` (a pre-1970 timestamp)
- * still produces the correct Instant -- not something assumed, the JDK
- * itself guarantees this normalization.
- *
- * No elvis operator, no safe-cast-with-fallback anywhere in this
- * conversion -- deliberately, given this is exactly the type family
- * (Instant/Timestamp) where a silent `as? X ?: fallback` in this
- * project's serialization/ package previously masked a real bug.
+ * Converts epoch microseconds to [Instant].
+ * Splitting seconds and nanoseconds preserves values before 1970 through `Instant.ofEpochSecond` normalization.
  */
 private class InstantFieldValueReader(
     private val vector: TimeStampMicroTZVector,
@@ -159,7 +127,7 @@ private class InstantFieldValueReader(
     }
 }
 
-/** VarBinaryVector.get(index): ByteArray -- the simplest reader in this file, no decoding step at all. */
+/** Reads Arrow binary values as [ByteArray], requiring no character decoding. */
 private class ByteArrayFieldValueReader(
     private val vector: org.apache.arrow.vector.VarBinaryVector,
     private val assumeNonNull: Boolean = false,
@@ -168,14 +136,8 @@ private class ByteArrayFieldValueReader(
 }
 
 /**
- * kotlinx.datetime.Instant/LocalDate delegate to the already-proven
- * InstantFieldValueReader/LocalDateFieldValueReader, converting the
- * result back via toKotlinInstant()/toKotlinLocalDate() -- the same real,
- * already-used conversion functions this project's reflect/ and
- * serialization/ packages already depend on. No elvis operator or
- * safe-cast-with-fallback here either: the inner reader already returns
- * null correctly for a null value, so a plain ?.let{} on its result
- * (never a cast) is enough, nothing to mask.
+ * Reads kotlinx.datetime values through java.time readers.
+ * Sharing those readers keeps both APIs on the same epoch conversion and null handling.
  */
 private class KotlinxInstantFieldValueReader(
     private val inner: InstantFieldValueReader,
@@ -190,11 +152,8 @@ private class KotlinxLocalDateFieldValueReader(
 }
 
 /**
- * Reads one Map entry's key and value directly, returning a Pair<Any?,
- * Any?> -- deliberately simpler than the general StructFieldValueReader,
- * which constructs a target object via a real constructor. A Map entry
- * isn't a Kotlin object with its own constructor, just a raw (key, value)
- * pair MapFieldValueReader collects into a real Map afterward.
+ * Reads one Map entry as a key/value [Pair].
+ * A pair avoids constructor resolution for an internal Arrow entry that has no Kotlin target class.
  */
 private class MapEntryFieldValueReader(
     private val keyReader: ArrowFieldValueReader,
@@ -204,12 +163,8 @@ private class MapEntryFieldValueReader(
 }
 
 /**
- * Reads a MapVector into a Kotlin Map<K, V> -- the read-direction mirror
- * of MapFieldWriter, walking the same CSR-style (offsets + flat child
- * data) layout ListVector uses (MapVector extends ListVector directly),
- * via the same getElementStartIndex/getElementEndIndex
- * ListFieldValueReader already uses. Each position in that range is one
- * entry, read via the recursively-resolved [entryReader].
+ * Reads a MapVector by walking the entry range assigned to each row.
+ * [entryReader] converts shared child-vector positions into pairs, which are collected into a Kotlin Map.
  */
 private class MapFieldValueReader(
     private val vector: org.apache.arrow.vector.complex.MapVector,
@@ -227,16 +182,9 @@ private class MapFieldValueReader(
 }
 
 /**
- * Reads a sealed class hierarchy's flattened-union StructVector: reads
- * "_type" first to determine which leaf this row actually is, then
- * constructs THAT leaf using only its own parameters, each mapped to the
- * corresponding shared flattened-field reader (leaves share the same
- * underlying column readers, just used in different orders/subsets).
- *
- * `?: error(...)` here is the same safe, intentional elvis use as the
- * writer's: an unknown "_type" value would mean the actual data doesn't
- * match the schema this reader was resolved against, a real, loud failure
- * condition, not something to paper over.
+ * Decodes a sealed struct by selecting the leaf factory associated with `_type`.
+ * Shared field readers allow leaves to consume different subsets of the flattened schema.
+ * Unknown discriminator values throw [IllegalStateException].
  */
 private class SealedClassFieldValueReader(
     private val vector: org.apache.arrow.vector.complex.StructVector,
@@ -253,7 +201,10 @@ private class SealedClassFieldValueReader(
     }
 }
 
-/** String vector, Char target -- matching ValueConverters' Char->String encode, reversed at the leaf. Values must be exactly one character: an empty string has no first char, and a multi-character string would be silently truncated otherwise. */
+/**
+ * Reads a single-character string as [Char].
+ * Length validation prevents empty values or silent truncation of longer strings.
+ */
 private class CharFieldValueReader(
     private val vector: VarCharVector,
 ) : ArrowFieldValueReader {
@@ -271,17 +222,8 @@ private class CharFieldValueReader(
 }
 
 /**
- * String vector, Enum target -- matching Spark's own JavaEnumEncoder
- * reader exactly (reader.getString(i), then a name-based lookup), and
- * ValueConverters' Enum->name() encode-side conversion, reversed.
- *
- * Real bug caught before this shipped: the first version of this class
- * did `enumConstants.first { it.name == name }` -- an O(n) linear scan
- * repeated on EVERY row, the exact per-row-reflection problem this whole
- * reader architecture exists to eliminate, just moved into the enum case
- * specifically. Fixed by building the name->constant lookup map ONCE, in
- * the constructor (so it's resolved once per field, not once per row),
- * giving genuine O(1) lookup per row afterward.
+ * Reads an enum constant by [Enum.name].
+ * The precomputed name map avoids scanning all constants for every row; unknown names are rejected.
  */
 private class EnumFieldValueReader(
     private val vector: VarCharVector,
@@ -302,11 +244,8 @@ private class EnumFieldValueReader(
 }
 
 /**
- * Wraps another reader's result in a value class's constructor -- matching
- * ValueConverters' convertValueClassToSpark (unwrap on encode) reversed.
- * The inner reader is resolved once too (recursively, via resolveFieldReader
- * on the backing property's type), so a value class wrapping e.g. Int is
- * still a fully monomorphic two-level call, not a fresh dispatch per row.
+ * Constructs a value class from its decoded backing value.
+ * Delegating to [inner] keeps the backing type's vector dispatch out of the wrapper reader.
  */
 private class ValueClassFieldValueReader(
     private val inner: ArrowFieldValueReader,
@@ -321,17 +260,8 @@ private class ValueClassFieldValueReader(
 }
 
 /**
- * Reads a List/Set/Array field out of a ListVector -- the read-direction
- * mirror of ListFieldWriter, walking the CSR-style (offsets + flat child
- * data) layout Arrow uses: getElementStartIndex/getElementEndIndex give
- * the [start, end) range in the shared child vector for this row, and
- * each position in that range is read via the recursively-resolved
- * [elementReader] -- resolved once per field (against the single shared
- * child vector), not once per row or per element.
- *
- * [toTargetCollection] converts the built List<Any?> into whatever the
- * actual target type needs (List itself, a Set, or an Array) -- resolved
- * once alongside the reader, not re-checked per row.
+ * Reads a List/Set/Array by walking its row range in the shared child vector.
+ * A preselected [toTargetCollection] function converts the decoded list without per-row type checks.
  */
 private class ListFieldValueReader(
     private val vector: org.apache.arrow.vector.complex.ListVector,
@@ -347,87 +277,23 @@ private class ListFieldValueReader(
     }
 }
 
-/*
- * Real gap caught by an actual question, not anticipated up front: none of
- * the struct-child lookups here checked whether a child was actually
- * present in the real data before handing (possibly null) vector.getChild()
- * results straight into resolveFieldReader -- a genuinely missing field
- * would surface as a confusing NullPointerException/ClassCastException
- * deep inside resolveFieldReader, not a clear message naming what's
- * missing and why.
- *
- * childReaders now allows null entries, meaning "this child is genuinely
- * absent from the data, but the corresponding Kotlin parameter has a
- * declared default value" -- confirmed possible (and desirable) for
- * regular nested data classes, matching the same SCD-2/3 tolerance the
- * top-level decode loop already has. Deliberately NOT offered for Pair/
- * Triple: their _1/_2/_3 components have no default-value concept at all
- * (Pair/Triple's constructors always require every argument), so a
- * missing component there fails with a clear, honest explanation instead
- * of pretending graceful tolerance is possible where it structurally
- * isn't -- checked and enforced at the resolution call site below, not
- * here.
- *
- * Same fast/slow-path split as the top-level decode loop: positional
- * call() when every child is present (the common case), callBy(Map) only
- * when at least one child is genuinely missing-with-a-default.
- */
-
 /**
- * Reads a Pair/Triple/nested data class out of a StructVector -- each
- * child's value is read via its own recursively-resolved reader, then the
- * whole set of values is passed to the target type's real constructor
- * (Pair(a,b), Triple(a,b,c), or a data class's primary constructor), all
- * resolved once per field, not once per row.
- **/
-
+ * Reconstructs a Pair, Triple, or data class from its struct children.
+ * Positional invocation is used when all children are present; [kotlin.reflect.KFunction.callBy]
+ * omits absent children with defaults so Kotlin can supply those values.
+ */
 private class StructFieldValueReader(
     private val vector: org.apache.arrow.vector.complex.StructVector,
     private val parameters: List<kotlin.reflect.KParameter>,
     private val childReaders: List<ArrowFieldValueReader?>,
     private val constructor: kotlin.reflect.KFunction<*>,
-    /**
-     * The same constructor downgraded to a plain java.lang.reflect.Constructor,
-     * resolved ONCE here so the positional fast path can use
-     * javaConstructor.newInstance(*args) instead of KFunction.call(*args) --
-     * JMH (2026-12-20) measured Constructor.newInstance ~1.2-1.5x faster than
-     * kotlin-reflect's KFunction.call for plain positional construction
-     * (kotlin-reflect adds argument-mapping/convenience overhead the positional
-     * path doesn't need). callBy's slow path (missing-with-default children)
-     * still goes through kotlin-reflect, which is the only thing that can
-     * substitute Kotlin defaults.
-     * Null when the JVM signature differs from the Kotlin one (value-class
-     * parameters append a synthetic DefaultConstructorMarker, and vararg
-     * parameters have JVM-array ABI) — see fastJavaConstructor; then the fast
-     * path falls back to KFunction.call. Two-strategy design, guarantees, and
-     * InvocationTargetException unwrapping are documented on
-     * constructorInvokerOf itself (ArrowDecoder.kt) -- that is the single
-     * source of truth for this split; this site and the sealed-leaf factories
-     * below just consume it.
-     */
+    /** Enables direct positional construction when compatible; incompatible signatures use kotlin-reflect. */
     private val javaConstructor: java.lang.reflect.Constructor<*>?,
 ) : ArrowFieldValueReader {
     private val hasMissingOptionals = childReaders.any { it == null }
     private val invoke = constructorInvokerOf(constructor, javaConstructor)
 
-    /**
-     * Positional argument array for the fast path, allocated ONCE at resolution
-     * and reused for every row of the batch -- the same reusable-positional-array
-     * pattern top-level decode (ArrowDecoder's ConstructorDecodeIterator) uses.
-     * A per-row `map{}.toTypedArray()` allocates both an intermediate list AND a
-     * fresh array for every single row; nested structs previously paid that tax
-     * on top of the already-recursive child reads, making it the dominant
-     * allocation cost for the exact deep-nesting case this reader resolves.
-     * Safe to share across rows: a batch's rows are decoded single-threaded and
-     * sequentially, and newInstance/KFunction.call spread the array into their
-     * own call frame (newInstance copies the arguments before invoking), so the
-     * next row's overwrite can never observe the previous call.
-     * The invocation itself is javaConstructor.newInstance, not
-     * constructor.call -- JMH (2026-12-20) showed plain
-     * java.lang.reflect.Constructor.newInstance ~1.2-1.5x faster than
-     * kotlin-reflect for positional construction; callBy's slow path keeps
-     * kotlin-reflect, since only it can substitute Kotlin defaults.
-     */
+    /** Reused during sequential batch decoding to avoid allocating an argument array per row. */
     private val positionalArgs = arrayOfNulls<Any?>(childReaders.size)
 
     override fun read(rowIndex: Int): Any? {
@@ -449,15 +315,10 @@ private class StructFieldValueReader(
 }
 
 /**
- * The (Arrow field name, child KType) pairs for a struct-like target type
- * -- the decode-side mirror of ArrowSchemaBuilder's structChildren.
- * Pair<A,B>/Triple<A,B,C>'s child types come from the type's OWN generic
- * arguments (targetType.arguments); a plain data class's child types come
- * from its primary constructor's parameters directly. Field naming
- * ("_1"/"_2"/"_3" vs real property names) must match the encode side
- * exactly, or a value encoded as one would fail to resolve by name when
- * decoded as the other.
- **/
+ * Returns child names and types used to resolve struct readers.
+ * Matching encoder field names makes name-based decoding independent of physical column order;
+ * tuple types come from [targetType] to retain their concrete generic arguments.
+ */
 private fun structChildTypes(
     targetClass: KClass<*>,
     targetType: KType,
@@ -476,21 +337,13 @@ private fun structChildTypes(
             constructor.parameters.map { it.name!! to it.type }
         }
     }
-// Same recursion guard as ArrowSchemaBuilder.resolveArrowFieldMapping, same
-// reasoning: a genuinely recursive type (Tree containing other Tree
-// values) has no finite Arrow schema, so decode-side resolution needs the
-// same protection encode-side resolution does -- both are equally
-// recursive (through List/Struct/Map/value-class/sealed-class branches).
+// Reject recursive target types because Arrow schemas must be finite.
 
 /**
- * Resolves the correct reader for ([vector], [targetType]) ONCE -- all type
- * checks happen here, a fixed number of times per batch (once per field),
- * never per row. Scoped, for now, to the types that need no new Arrow
- * vector support: the five original primitives, Char, Enum, value
- * classes, List/Set/Array, and now Pair/Triple/nested data classes -- all
- * recursively, so any combination of these nests just as naturally as a
- * single level would.
- **/
+ * Resolves a reader for [vector] and [targetType] during batch setup.
+ * Moving type checks out of row decoding reduces per-row work; recursive targets are rejected
+ * because they cannot be represented by a finite Arrow schema.
+ */
 
 private val arrowReaderInProgress = ThreadLocal.withInitial<MutableSet<KType>> { mutableSetOf() }
 
@@ -521,10 +374,7 @@ private fun resolveFieldReaderInternal(
 ): ArrowFieldValueReader {
     val targetClass = targetType.jvmErasure
 
-    // ByteArray excluded here for the same real reason as the encode side
-    // (ArrowSchemaBuilder.resolveArrowFieldMapping): targetClass.java.isArray
-    // is true for it too, but it has no generic element type argument at
-    // all, unlike Array<T> -- needs its own dedicated branch, not this one.
+    // ByteArray has no element type; it uses a dedicated branch below.
     if (targetClass != ByteArray::class && (targetClass.java.isArray || targetClass.isSubclassOf(Collection::class))) {
         require(vector is org.apache.arrow.vector.complex.ListVector) {
             "List/Set/Array target ${targetClass.simpleName} expected an Arrow ListVector, got ${vector::class.simpleName}"
@@ -562,13 +412,7 @@ private fun resolveFieldReaderInternal(
         val leafProperties = sealedLeafProperties(targetClass, leaves)
         val fieldNames = leafProperties.map { it.name }
         val presentChildren = vector.field.children.map { it.name }.toSet()
-        // A null entry = the child column is genuinely absent from the data.
-        // Tolerated per-leaf below only where the leaf's constructor declares
-        // a default (callBy substitutes it) — the same missing-column
-        // tolerance top-level sealed decode (SealedDecodeIterator) and plain
-        // nested structs (StructFieldValueReader) already have; nested sealed
-        // structs previously had NO such fallback and would NPE in
-        // resolveFieldReader on the missing child instead (finding N11).
+        // Null means absent; defaults are applied where the target constructor permits them.
         val fieldReaders: List<ArrowFieldValueReader?> =
             leafProperties.map { property ->
                 if (property.name in presentChildren) {
@@ -579,9 +423,7 @@ private fun resolveFieldReaderInternal(
             }
         val typeReader = StringFieldValueReader(vector.getChild("_type") as VarCharVector, vector.nullCount == 0)
 
-        // objectInstance checked FIRST, matching RowDeserializer.create()'s
-        // own established pattern exactly: a `data object` leaf has no
-        // usable primaryConstructor the way a regular class does.
+        // Object leaves have no constructor to parameterize.
         val leafFactories: Map<String, (Int) -> Any?> =
             leaves.associate { leaf ->
                 val objectInstance = leaf.objectInstance
@@ -590,14 +432,7 @@ private fun resolveFieldReaderInternal(
                 } else {
                     val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
                     rejectVarargConstructor(constructor, "nested sealed leaf ${leaf.sealedLabel()}")
-                    // Java constructor resolved once per leaf (not per row), for
-                    // the positional fast path: plain
-                    // java.lang.reflect.Constructor.newInstance is measured (JMH,
-                    // 2026-12-20) ~1.2-1.5x faster than kotlin-reflect's
-                    // KFunction.call for plain positional construction.
                     val javaConstructor = constructor.fastJavaConstructor()
-                    // Two-strategy invocation design: see constructorInvokerOf
-                    // (ArrowDecoder.kt) — single source of truth.
                     val invoke = constructorInvokerOf(constructor, javaConstructor)
                     val parameters = constructor.parameters
                     val paramReaders: List<ArrowFieldValueReader?> =
@@ -612,8 +447,7 @@ private fun resolveFieldReaderInternal(
                             reader
                         }
                     if (paramReaders.any { it == null }) {
-                        // Slow path: at least one child missing-with-default —
-                        // callBy omits it so the Kotlin default applies.
+                        // Omit absent defaults so callBy can keep Kotlin's default substitution.
                         leaf.sealedLabel() to { rowIndex: Int ->
                             val args = LinkedHashMap<kotlin.reflect.KParameter, Any?>(parameters.size)
                             for (i in parameters.indices) {
@@ -623,20 +457,7 @@ private fun resolveFieldReaderInternal(
                             constructor.callBy(args)
                         }
                     } else {
-                        // Reusable positional array per leaf, allocated ONCE when the
-                        // factory map is built (once per batch/field, matching every
-                        // other reader here) -- NOT per row. Without this, each row
-                        // paid a `map{}.toTypedArray()` double allocation (fresh list
-                        // + fresh array) just to spread into the constructor
-                        // invocation, the same per-row-allocation problem
-                        // StructFieldValueReader's
-                        // fast path fixed. Safe to reuse across rows: values are read
-                        // sequentially and single-threaded per batch, and
-                        // javaConstructor.newInstance copies arguments into its own
-                        // call frame, so later overwrites never affect an
-                        // in-flight/finished call. The invocation itself is
-                        // javaConstructor.newInstance, not constructor.call -- JMH
-                        // (2026-12-20): ~1.2-1.5x faster for positional construction.
+                        // Reuse one positional argument array per leaf.
                         val callArgs = arrayOfNulls<Any?>(paramReaders.size)
                         leaf.sealedLabel() to { rowIndex: Int ->
                             for (i in paramReaders.indices) {
@@ -691,14 +512,7 @@ private fun resolveFieldReaderInternal(
             parameters,
             childReaders,
             constructor,
-            // Downgraded to a plain Constructor once, for the positional fast
-            // path (JMH 2026-12-20: javaConstructor.newInstance ~1.2-1.5x faster
-            // than kotlin-reflect KFunction.call for positional construction --
-            // kotlin-reflect adds argument handling overhead the positional path
-            // doesn't need; callBy, which must substitute Kotlin defaults, keeps
-            // using kotlin-reflect).
-            // Null when the Kotlin/JVM signatures differ (value-class marker) —
-            // the reader then falls back to KFunction.call.
+            // null falls back to KFunction.call.
             constructor.fastJavaConstructor(),
         )
     }
@@ -763,14 +577,9 @@ private fun resolveFieldReaderInternal(
         return KotlinxLocalDateFieldValueReader(LocalDateFieldValueReader(vector, vector.nullCount == 0))
     }
 
-    // Unresolved generic target (e.g. Pair<T1,T2>'s type parameters reflect
-    // as Any at the tuple component level): fall back to vector-driven
-    // dispatch, matching the pre-validation behavior for those cases.
+    // Generic type parameters reflect as Any; dispatch on the vector instead.
     if (targetClass == Any::class) {
-        // Same batch-level null-free specialization as the leaf dispatch below:
-        // a column with nullCount == 0 has no nulls in THIS batch, so the
-        // per-cell vector.isNull(rowIndex) check can never fire -- skipping it
-        // (via assumeNonNull) removes pure wasted work on every single row.
+        // Skip null checks when the batch has none.
         return when (vector) {
             is VarCharVector -> StringFieldValueReader(vector, vector.nullCount == 0)
             is IntVector -> IntFieldValueReader(vector, vector.nullCount == 0)
@@ -788,15 +597,7 @@ private fun resolveFieldReaderInternal(
         }
     }
 
-    /**
-     * Leaf dispatch is TARGET-driven, not vector-driven: the vector type that
-     * used to be picked blindly would produce a per-row argument-type failure
-     * when the column's Arrow type didn't exactly match the Kotlin target
-     * (e.g. a Spark INT column decoded into a Kotlin Long produced Integers).
-     * Safe widening is allowed: AnyInt→Long/Int, Float4→Double, TinyInt→
-     * Short/Int/Long. Anything else fails once per batch, naming the column,
-     * the actual vector type, and the Kotlin target.
-     */
+    /** Reports incompatible vector and target types during resolution instead of failing during row reads. */
     fun mismatch(expected: String): Nothing =
         error(
             "column '${vector.name}' (${vector::class.simpleName}) cannot be read into Kotlin target " +
@@ -804,19 +605,8 @@ private fun resolveFieldReaderInternal(
         )
 
     /**
-     * Batch-level null-free specialization: Arrow's FieldVector.nullCount is
-     * computed once over the whole batch, so when it is 0 the column has ZERO
-     * nulls in this batch and the per-cell `vector.isNull(rowIndex)` check
-     * inside each scalar reader is guaranteed no-op -- pure wasted work paid on
-     * every one of the batch's rows. Readers are resolved once per batch
-     * (not per row), so deciding here to pass assumeNonNull = (nullCount == 0)
-     * costs nothing extra and lets each scalar reader skip the check entirely.
-     * The specialization is per-BATCH by construction: a fresh reader (and a
-     * fresh nullCount) is resolved for every batch, so a null-bearing batch
-     * simply re-enables the check. Only the SCALAR named readers get this;
-     * struct/list/sealed/value-class readers are excluded -- they must see the
-     * outer vector's own nullness and per-element reads, not a batch-wide
-     * guarantee about their outermost rows.
+     * Uses the batch-level null count to omit redundant per-cell checks for scalar readers.
+     * Nested readers retain their checks because parent and element nullability vary independently.
      */
     return when {
         targetClass == String::class ->
