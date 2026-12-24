@@ -12,32 +12,12 @@ import java.io.IOException
 import java.nio.channels.Channels
 
 /**
- * A minimal ArrowReader that concatenates multiple self-contained IPC-stream
- * byte chunks into one continuous logical stream: reads the schema once,
- * from the first chunk, then loads every chunk's record batch into the SAME
- * VectorSchemaRoot, rather than allocating a fresh root per chunk.
+ * Reads self-contained Arrow IPC streams as consecutive batches in one [org.apache.arrow.vector.VectorSchemaRoot].
+ * Reusing the root avoids per-chunk vector allocation, while lazy chunk consumption avoids buffering
+ * the complete response before decoding. The first chunk supplies the schema; later chunks supply batches.
  *
- * Takes an Iterator<ByteArray>, not a List<ByteArray> -- chunks are pulled
- * one at a time, on demand, not materialized upfront. This is what makes
- * the lazy asSequence() genuinely lazy: the caller can supply an
- * iterator that pulls the next network response only when this reader
- * actually asks for the next chunk, rather than draining the whole result
- * set into memory before decoding starts. The eager .toList()
- * still works the same way underneath (built on the lazy sequence,
- * .toList()'d), just with an iterator over an already-fully-drained list.
- *
- * Same technique Spark's own internal, shaded ConcatenatingArrowStreamReader/
- * MessageIterator use -- reimplemented on plain, public Arrow types since
- * Spark's shaded copy (org.sparkproject.org.apache.arrow.*) is a genuinely
- * different, incompatible type hierarchy from this project's own dependency,
- * confirmed by a real compile failure when the two were mixed directly.
- *
- * loadNextBatch() accesses vectorSchemaRoot before ever calling
- * loadRecordBatch() -- ArrowReader's internal VectorLoader is only
- * initialized as a side effect of the base class's own getVectorSchemaRoot()
- * being called for the first time; calling loadRecordBatch() before that
- * throws a real NullPointerException ("this.loader is null"), confirmed by
- * an earlier version's actual stack trace, not anticipated up front.
+ * [loadNextBatch] accesses `vectorSchemaRoot` before loading a batch because that access initializes
+ * the base reader's vector loader.
  */
 internal class ConcatenatingIpcReader(
     allocator: BufferAllocator,
