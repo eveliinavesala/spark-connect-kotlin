@@ -9,13 +9,8 @@ import org.apache.spark.sql.connect.client.CloseableIterator
 import org.apache.spark.sql.connect.client.SparkConnectClient
 
 /**
- * Access points to Spark Connect's client internals. No reflection needed:
- * `SparkSession.client()` and `Dataset.plan()` are public methods on the
- * connect-specific classes (verified with javap against
- * spark-connect-client-jvm_2.13-4.0.0.jar — Scala emits a public accessor
- * even for a private[sql] constructor val). The casts below are the only
- * coupling: they require the connect-specific subclasses, enforced by the
- * require() guards.
+ * Exposes the Connect-specific session client and dataset relation needed by the Arrow backend.
+ * Direct method calls avoid reflection; runtime guards reject non-Connect receivers before casting.
  */
 internal object ArrowConnectBridge {
     fun clientOf(session: SparkSession): SparkConnectClient {
