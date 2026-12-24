@@ -19,20 +19,10 @@ import kotlin.reflect.jvm.isAccessible
 import kotlin.reflect.jvm.jvmErasure
 
 /**
- * Caches the resolved (extractor, ArrowFieldMapping) pairs per KType --
- * same pattern as ArrowDecoder's decoderCache, matching ReflectionCache's
- * own established convention. Only used for the default (cached) schema
- * path, mirroring ReflectionCache.getSerializer's own exact nuance: a
- * caller-supplied schema (a different field order/subset) is resolved
- * fresh each time, not cached by KType alone.
- *
- * The extractor is a plain (Any) -> Any? function, not a KProperty1
- * directly -- generalized from the original KProperty1-only design to
- * support a genuinely different case: a top-level List/Set/Map as T
- * itself has no property to extract at all (the whole object IS the
- * value), so `{ obj -> obj }` (identity) needed to be expressible
- * alongside `{ obj -> property.call(obj) }`, not bolted on as a special
- * case elsewhere.
+ * Caches field extractors and Arrow mappings by [KType] to avoid repeated reflection.
+ * The default schema is determined by the type, so type-only caching is valid; supplied schemas require
+ * fresh resolution because their field selection and order are not represented by that key.
+ * Function extractors also support top-level collections, whose value needs no property lookup.
  */
 private val encoderFieldCache = ConcurrentHashMap<KType, List<Pair<(Any) -> Any?, ArrowFieldMapping>>>()
 
@@ -44,28 +34,14 @@ private fun resolveFields(
     fun resolve(): List<Pair<(Any) -> Any?, ArrowFieldMapping>> {
         val kClass = kType.jvmErasure
 
-        // Top-level List<T>/Set<T>/Map<K,V>/Array<T> as T itself -- the
-        // last remaining type-coverage gap. Matches Spark's own real,
-        // established convention (confirmed directly from Encoder.scala's
-        // scaladoc: Encoders.LONG/STRING/etc. all produce a single column
-        // literally named "value", e.g. `class[value[0]: bigint]`) rather
-        // than inventing a name. The whole object is the value -- no
-        // property to extract, hence the identity extractor.
+        // A top-level collection has no property; expose its single value field.
         if (kClass.java.isArray || kClass.isSubclassOf(Collection::class) || kClass.isSubclassOf(Map::class)) {
             val mapping = resolveArrowFieldMapping("value", kType)
             val identity: (Any) -> Any? = { obj -> obj }
             return listOf(identity to mapping)
         }
 
-        // Top-level Pair/Triple as T itself. Reuses the exact same
-        // _1/_2/_3-to-first/second/third mapping ArrowSchemaBuilder's
-        // structChildren() already uses for FIELD-level Pair/Triple, just
-        // applied directly to the outer relation's columns instead of
-        // wrapping them in a nested struct. Pair/Triple's own properties
-        // really are named first/second/third (not _1/_2/_3), so the
-        // generic memberProperties-by-name lookup below would never have
-        // found them -- this needed its own branch, not a tweak to the
-        // generic path.
+        // Pair/Triple expose their positional components through their Kotlin properties.
         if (kClass == Pair::class || kClass == Triple::class) {
             val properties = kClass.memberProperties.onEach { it.isAccessible = true }
             val positionalNames = if (kClass == Pair::class) listOf("first", "second") else listOf("first", "second", "third")
@@ -81,13 +57,7 @@ private fun resolveFields(
             }
         }
 
-        // Top-level sealed class as T itself -- flattened top-level columns,
-        // matching reflect/'s SchemaInference exactly: one nullable column
-        // per distinct property name across all leaf subclasses (union
-        // semantics -- only the row's actual leaf populates its own fields),
-        // plus a non-nullable "_type" discriminator column (the leaf's simple
-        // name). Extraction dispatches per row on the runtime class, resolved
-        // once per type, not once per row.
+        // Sealed values use a flattened union with one discriminator column.
         if (kClass.isSealed) {
             val leaves = kClass.allArrowLeafSubclasses()
             // Duplicate labels and same-name-different-type conflicts fail
@@ -102,8 +72,7 @@ private fun resolveFields(
                     "with the discriminator column. Rename the property."
             }
 
-            // For each column slot i, which property (if any) each leaf has.
-            // A null entry means "this leaf has no such field -- write null".
+            // Shared leaf properties are resolved once; rows dispatch on the runtime leaf.
             val perLeafProperties: Map<KClass<*>, List<KProperty1<out Any, *>?>> =
                 leaves.associateWith { leaf ->
                     val props = leaf.memberProperties.onEach { it.isAccessible = true }
@@ -115,10 +84,7 @@ private fun resolveFields(
                 distinctFieldNames.mapIndexed { i, name ->
                     val property = leafProperties[i]
                     val mapping = resolveArrowFieldMapping(name, property.returnType)
-                    // Union column must tolerate null for every other leaf's
-                    // rows -- force nullable regardless of declared nullability
-                    // (same rule as the nested sealed branch; schema claiming
-                    // non-nullable would crash Spark's null-trusting readers).
+                    // Union columns are nullable because absent leaves write null.
                     val nullableField =
                         Field(mapping.arrowField.name, FieldType.nullable(mapping.arrowField.type), mapping.arrowField.children)
                     val extractor: (Any) -> Any? = { obj ->
@@ -145,10 +111,7 @@ private fun resolveFields(
             return fieldPairs + (typeExtractor to ArrowFieldMapping(typeField, StringFieldWriter))
         }
 
-        // Declaration order from the primary constructor, matching nested
-        // data class handling (ArrowSchemaBuilder.structChildren) -- NOT
-        // memberProperties, whose order is unspecified and which can
-        // include body/computed properties that have no constructor slot.
+        // Constructor order defines column order for ordinary non-sealed values.
         val names =
             fieldNames ?: run {
                 val constructor =
@@ -161,10 +124,7 @@ private fun resolveFields(
                     param.name ?: error("createDataFrame requires named constructor parameters on ${kClass.simpleName}")
                 }
             }
-        // A sealed class (or anything else with no usable member properties)
-        // used directly as T would otherwise silently resolve to zero
-        // fields and encode a degenerate, empty-column DataFrame
-        // successfully, instead of failing -- fail clearly instead.
+        // A type with no encodable fields cannot produce a useful schema.
         if (names.isEmpty()) {
             error(
                 "createDataFrame (v1) resolved zero properties on ${kClass.simpleName} — likely an abstract or " +
@@ -192,29 +152,11 @@ private fun resolveFields(
 }
 
 /**
- * `spark.createDataFrame(data)` -- matching the exact call shape Scala,
- * Python, and Java all share (`spark.createDataFrame(data, schema)`), on
- * `SparkSession` as the receiver, `data` as the parameter, not the other
- * way around. Confirmed safe as an extension function rather than a member:
- * SparkSession's constructor is `private[sql]`, so there is no way to add
- * a real member method to it from outside Spark's own codebase at all --
- * this isn't a style choice, it's the only mechanism available. Confirmed
- * non-colliding against every real overload Spark itself declares: the one
- * same-named single-argument overload takes a Scala Seq with an implicit
- * TypeTag (invisible to Kotlin callers in practice), and the one
- * structurally similar single-List-argument overload is named
- * createDataset, not createDataFrame.
+ * Creates a Spark Connect DataFrame by encoding Kotlin values directly as one Arrow IPC payload.
+ * Direct field writes avoid intermediate Spark [Row] objects and preserve nested Kotlin values.
  *
- * Kotlin objects straight to a Relation's Arrow-IPC bytes, no Row/
- * GenericRowWithSchema materialized in between. Field VALUE EXTRACTION
- * deliberately still uses reflection (property.call(obj)), same as
- * RowSerializer.FieldSerializer.extract() today -- per the project's own
- * benchmark data, extraction was never the bottleneck. No separate
- * conversion step (convertKotlinValueToSpark) anywhere in the row loop --
- * writers consume raw Kotlin values directly, including raw collections
- * for List/Set/Array fields and raw Pair/Triple/nested-data-class
- * instances for struct fields, both of which convertKotlinValueToSpark
- * would have converted into the wrong (Row-oriented) shape for Arrow.
+ * The schema is inferred unless supplied; a supplied schema controls field selection, order, and
+ * nullability. Encoding is eager and releases its Arrow buffers before returning the dataset.
  */
 inline fun <reified T : Any> SparkSession.createDataFrame(
     data: List<T>,
@@ -268,16 +210,8 @@ internal fun <T : Any> createDataFrameInternal(
 }
 
 /**
- * Pre-sizes every top-level vector for the known row count before the write
- * loop: `setInitialCapacity(rowCount)` + `allocateNew()`. Without this, every
- * writer's `setSafe` grows buffers by doubling — repeated realloc + copy
- * storms across a batch. `data.size` is known up front here, so the growth
- * path is pure waste. Variable-width vectors (VarCharVector etc.) accept the
- * same value-count-based initial capacity.
- *
- * Scope is deliberately top-level only: nested child vectors (list/struct/
- * map children) have per-row element counts that differ from the row count,
- * so they keep their existing growth path.
+ * Allocates top-level vectors for the known row count to avoid repeated value-capacity growth.
+ * Nested vectors retain dynamic sizing because their element counts vary independently per row.
  */
 private fun preSizeVectors(
     root: org.apache.arrow.vector.VectorSchemaRoot,
