@@ -10,29 +10,11 @@ import java.io.Closeable
 import scala.collection.Iterator as ScalaIterator
 
 /**
- * A lazy `Sequence<T>` backed by live resources: an off-heap Arrow
- * [RootAllocator] and the IPC reader holding the server stream.
+ * Lazily decodes Arrow responses while owning their allocator, IPC reader, and response stream.
+ * Explicit ownership is necessary because stopping a [Sequence] early does not automatically close it.
  *
- * **Resource semantics.** Resources are released in full when iteration runs
- * to exhaustion. If you stop iterating early — `.take(n)`, `.first()`,
- * exceptions mid-iteration — the allocator and stream are NOT released
- * automatically (sequence iterators cannot be closed from the outside).
- * For partial consumption always use `use { }`:
- *
- * ```
- * df.asSequence<Event>().use { it.take(10).toList() }
- * ```
- *
- * Each fresh `iterator()` call re-executes the query against Spark; calling
- * both `.count()` and `.toList()` on one sequence runs the query twice. This
- * mirrors the pre-existing `sequence{}`-based behavior.
- *
- * **After [close].** `close()` finishes the active iterator; a later
- * `iterator()` call starts a NEW execution (the finished iterator is not
- * reused), consistent with the re-execution semantics above. The sequence
- * object itself remains usable after close; only in-flight resources are
- * released. Callers who want strict single-use semantics should simply not
- * iterate after closing.
+ * Each new iterator represents an independent Spark execution. Exhaustion releases its resources; partial iteration
+ * requires [close], normally through `use`. A closed sequence can create another iterator.
  */
 class CloseableSequence<T : Any>
     @PublishedApi
@@ -49,31 +31,19 @@ class CloseableSequence<T : Any>
             return fresh
         }
 
-        /** Releases the active iterator's resources, if any. Safe to call multiple times. */
+        /** Releases the active iterator, if present; repeated calls are idempotent. */
         override fun close() {
             active?.close()
         }    }
 
 /**
- * A hand-written [Iterator] replacing the previous `sequence {}` builder, so
- * that the off-heap allocator, the IPC reader, AND the server-side response
- * stream can be closed explicitly via [Closeable.close] (SequenceScope
- * iterators offer no such hook). Resources are opened lazily on the first
- * [hasNext] call; [close] is idempotent and safe whether iteration never
- * started, stopped early, or ran to completion.
- *
- * Closing (or exhausting) the iterator also cancels the server-side
- * execution: the response iterator is a
- * `org.apache.spark.sql.connect.client.CloseableIterator` (AutoCloseable),
- * and [finish] closes it alongside the Arrow resources — previously the
- * bridge narrowed it to plain `Iterator` and the server job kept running
- * after early termination.
+ * Iterates one Spark response stream with its Arrow allocator and IPC reader.
+ * Deferring startup until [hasNext] avoids resource allocation for an uniterated sequence.
+ * Exhaustion or [close] releases all resources and closes the response stream to cancel execution.
  */
 @PublishedApi
 internal abstract class ArrowDecodeIterator<T : Any>(
-    // Nullable solely so pure unit tests (which override openResponses and
-    // never touch Spark) can pass nulls; production subclasses always pass
-    // real instances. Only the default openResponses() dereferences them.
+    // Nullable so tests can supply controlled iterators; non-test constructors supply both.
     private val dataset: Dataset<Row>?,
     private val spark: SparkSession?,
 ) : Iterator<T>, Closeable {
@@ -86,12 +56,7 @@ internal abstract class ArrowDecodeIterator<T : Any>(
     var isFinished = false
         private set
 
-    /**
-     * Test-only view of the live allocator's byte count, or `null` once the
-     * allocator has been closed (released entirely). Lets allocation-leak
-     * tests assert zero residual off-heap bytes without exposing the
-     * allocator itself.
-     */
+    /** Allocated bytes for leak tests; null after close makes allocator release observable. */
     @PublishedApi
     internal fun allocatedBytesForTest(): Long? = allocator?.allocatedMemory
 
@@ -99,15 +64,10 @@ internal abstract class ArrowDecodeIterator<T : Any>(
     private var rowCount = 0
     private var rowIndex = 0
 
-    /** Resolves the per-row decode function for one fresh record batch. */
+    /** Resolves a decoder bound to the current batch's vectors so rows share field resolution. */
     protected abstract fun resolveRowDecoder(root: org.apache.arrow.vector.VectorSchemaRoot): (Int) -> T
 
-    /**
-     * Opens the server-side response stream. Seam for tests: a subclass can
-     * override this to supply a recording `CloseableIterator` without any
-     * Spark session, letting stream-cancellation be verified as a pure unit
-     * test (no container).
-     */
+    /** Opens the response stream. Override in tests to avoid a live Spark session. */
     protected open fun openResponses(): CloseableIterator<ExecutePlanResponse> =
         ArrowConnectBridge.sendRelation(spark!!, ArrowConnectBridge.relationOf(dataset!!))
 
@@ -115,7 +75,7 @@ internal abstract class ArrowDecodeIterator<T : Any>(
         if (isFinished) return false
         if (!started) start()
         val reader = ipcReader!!
-        // Empty batches (rowCount == 0) are possible; skip through them.
+        // Empty batches carry no rows and are skipped.
         while (rowIndex >= rowCount) {
             if (reader.loadNextBatch()) {
                 val root = reader.vectorSchemaRoot
@@ -142,8 +102,7 @@ internal abstract class ArrowDecodeIterator<T : Any>(
             stream = openResponses()
             ipcReader = ConcatenatingIpcReader(alloc, chunksOf(stream))
         } catch (t: Throwable) {
-            // Close whatever was obtained, in reverse order; both closes run
-            // even if the first throws.
+            // Close both resources even if the first close fails.
             try {
                 stream?.close()
             } finally {
@@ -177,7 +136,7 @@ internal abstract class ArrowDecodeIterator<T : Any>(
     }
 }
 
-/** Wraps the raw Scala response iterator as a lazy Kotlin Iterator<ByteArray>, pulling and filtering exactly one chunk at a time. */
+/** Lazily converts Arrow batch responses to byte chunks while ignoring unrelated response types. */
 internal fun chunksOf(responses: ScalaIterator<ExecutePlanResponse>): Iterator<ByteArray> =
     object : Iterator<ByteArray> {
         private var nextChunk: ByteArray? = null
