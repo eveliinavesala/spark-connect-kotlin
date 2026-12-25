@@ -374,6 +374,35 @@ private fun resolveFieldReaderInternal(
 ): ArrowFieldValueReader {
     val targetClass = targetType.jvmErasure
 
+    // Primitive arrays (DoubleArray/FloatArray/IntArray/LongArray): no generic
+    // element type argument — resolve against the child vector directly. Kept
+    // ahead of the generic Array branch for the same reason ByteArray is.
+    PrimitiveArrayKind.of(targetClass)?.let { kind ->
+        require(vector is org.apache.arrow.vector.complex.ListVector) {
+            "${targetClass.simpleName} target expected an Arrow ListVector, got ${vector::class.simpleName}"
+        }
+        val child = vector.dataVector
+        val childNonNull = child.nullCount == 0
+        return when (kind) {
+            PrimitiveArrayKind.DOUBLE -> {
+                require(child is Float8Vector) { "${targetClass.simpleName} expected Float8Vector child, got ${child::class.simpleName}" }
+                PrimitiveDoubleArrayValueReader(vector, child, assumeRowNonNull = vector.nullCount == 0, assumeElementsNonNull = childNonNull)
+            }
+            PrimitiveArrayKind.FLOAT -> {
+                require(child is Float4Vector) { "${targetClass.simpleName} expected Float4Vector child, got ${child::class.simpleName}" }
+                PrimitiveFloatArrayValueReader(vector, child, assumeRowNonNull = vector.nullCount == 0, assumeElementsNonNull = childNonNull)
+            }
+            PrimitiveArrayKind.INT -> {
+                require(child is IntVector) { "${targetClass.simpleName} expected IntVector child, got ${child::class.simpleName}" }
+                PrimitiveIntArrayValueReader(vector, child, assumeRowNonNull = vector.nullCount == 0, assumeElementsNonNull = childNonNull)
+            }
+            PrimitiveArrayKind.LONG -> {
+                require(child is BigIntVector) { "${targetClass.simpleName} expected BigIntVector child, got ${child::class.simpleName}" }
+                PrimitiveLongArrayValueReader(vector, child, assumeRowNonNull = vector.nullCount == 0, assumeElementsNonNull = childNonNull)
+            }
+        }
+    }
+
     // ByteArray has no element type; it uses a dedicated branch below.
     if (targetClass != ByteArray::class && (targetClass.java.isArray || targetClass.isSubclassOf(Collection::class))) {
         require(vector is org.apache.arrow.vector.complex.ListVector) {
@@ -649,5 +678,97 @@ private fun resolveFieldReaderInternal(
                 "resolveFieldReader does not yet support target ${targetClass.simpleName} " +
                     "(vector ${vector::class.simpleName}) — deliberately scoped out of this iteration.",
             )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Primitive arrays (D1): unboxed element loops from the child vector. Row
+// null -> null (when the row itself is nullable); a NULL ELEMENT in the
+// child is an error naming the column/row (Kotlin primitive arrays cannot
+// represent nulls). Null-checks elided per-vector when the vector reports no
+// nulls (nullCount == 0), mirroring the scalar readers' batch-level specialization.
+// ---------------------------------------------------------------------------
+
+private class PrimitiveDoubleArrayValueReader(
+    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val child: Float8Vector,
+    private val assumeRowNonNull: Boolean,
+    private val assumeElementsNonNull: Boolean,
+) : ArrowFieldValueReader {
+    override fun read(rowIndex: Int): Any? {
+        if (!assumeRowNonNull && vector.isNull(rowIndex)) return null
+        val start = vector.getElementStartIndex(rowIndex)
+        val end = vector.getElementEndIndex(rowIndex)
+        val out = DoubleArray(end - start)
+        for (i in start until end) {
+            if (!assumeElementsNonNull && child.isNull(i)) {
+                error("column '${vector.name}': element $i is null and cannot be read into a DoubleArray")
+            }
+            out[i - start] = child.get(i)
+        }
+        return out
+    }
+}
+
+private class PrimitiveFloatArrayValueReader(
+    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val child: Float4Vector,
+    private val assumeRowNonNull: Boolean,
+    private val assumeElementsNonNull: Boolean,
+) : ArrowFieldValueReader {
+    override fun read(rowIndex: Int): Any? {
+        if (!assumeRowNonNull && vector.isNull(rowIndex)) return null
+        val start = vector.getElementStartIndex(rowIndex)
+        val end = vector.getElementEndIndex(rowIndex)
+        val out = FloatArray(end - start)
+        for (i in start until end) {
+            if (!assumeElementsNonNull && child.isNull(i)) {
+                error("column '${vector.name}': element $i is null and cannot be read into a FloatArray")
+            }
+            out[i - start] = child.get(i)
+        }
+        return out
+    }
+}
+
+private class PrimitiveIntArrayValueReader(
+    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val child: IntVector,
+    private val assumeRowNonNull: Boolean,
+    private val assumeElementsNonNull: Boolean,
+) : ArrowFieldValueReader {
+    override fun read(rowIndex: Int): Any? {
+        if (!assumeRowNonNull && vector.isNull(rowIndex)) return null
+        val start = vector.getElementStartIndex(rowIndex)
+        val end = vector.getElementEndIndex(rowIndex)
+        val out = IntArray(end - start)
+        for (i in start until end) {
+            if (!assumeElementsNonNull && child.isNull(i)) {
+                error("column '${vector.name}': element $i is null and cannot be read into an IntArray")
+            }
+            out[i - start] = child.get(i)
+        }
+        return out
+    }
+}
+
+private class PrimitiveLongArrayValueReader(
+    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val child: BigIntVector,
+    private val assumeRowNonNull: Boolean,
+    private val assumeElementsNonNull: Boolean,
+) : ArrowFieldValueReader {
+    override fun read(rowIndex: Int): Any? {
+        if (!assumeRowNonNull && vector.isNull(rowIndex)) return null
+        val start = vector.getElementStartIndex(rowIndex)
+        val end = vector.getElementEndIndex(rowIndex)
+        val out = LongArray(end - start)
+        for (i in start until end) {
+            if (!assumeElementsNonNull && child.isNull(i)) {
+                error("column '${vector.name}': element $i is null and cannot be read into a LongArray")
+            }
+            out[i - start] = child.get(i)
+        }
+        return out
     }
 }

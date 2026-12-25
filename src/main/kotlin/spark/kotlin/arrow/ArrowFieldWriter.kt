@@ -440,3 +440,82 @@ internal class SealedClassFieldWriter(
         )
     }
 }
+
+/**
+ * Primitive multi-value columns (`DoubleArray`/`FloatArray`/`IntArray`/`LongArray`)
+ * are encoded as `ArrowType.List` with a non-nullable child ("element"), NOT via
+ * the generic List<*> path: Kotlin primitive arrays are neither Iterable nor
+ * `Array<*>`, and boxing every element into Any? would defeat the entire
+ * point (D1: embeddings/feature vectors without per-element boxing).
+ * The child type matches the primitive exactly (Float8/Float4/Int32/Int64), so
+ * Spark sees a normal ArrayType(DoubleType/FloatType/IntegerType/LongType).
+ */
+internal enum class PrimitiveArrayKind(
+    val kClass: KClass<out Any>,
+) {
+    DOUBLE(DoubleArray::class),
+    FLOAT(FloatArray::class),
+    INT(IntArray::class),
+    LONG(LongArray::class),
+    ;
+
+    companion object {
+        fun of(kClass: KClass<*>): PrimitiveArrayKind? = entries.firstOrNull { it.kClass == kClass }
+    }
+}
+
+internal class PrimitiveArrayFieldWriter(
+    private val kind: PrimitiveArrayKind,
+) : ArrowFieldWriter {
+    override fun write(
+        vector: org.apache.arrow.vector.FieldVector,
+        rowIndex: Int,
+        value: Any?,
+    ) {
+        if (value == null) {
+            (vector as ListVector).setNull(rowIndex)
+            return
+        }
+        val list = vector as ListVector
+        val size =
+            when (kind) {
+                PrimitiveArrayKind.DOUBLE -> (value as DoubleArray).size
+                PrimitiveArrayKind.FLOAT -> (value as FloatArray).size
+                PrimitiveArrayKind.INT -> (value as IntArray).size
+                PrimitiveArrayKind.LONG -> (value as LongArray).size
+            }
+        val start = list.startNewValue(rowIndex)
+        if (start.toLong() + size > Int.MAX_VALUE) {
+            error(
+                "column '${list.name}': row $rowIndex would exceed the Int32 offset space of the " +
+                    "ListVector (Arrow lists are limited to 2^31-1 total elements). Split the write.",
+            )
+        }
+        when (kind) {
+            PrimitiveArrayKind.DOUBLE -> {
+                val values = value as DoubleArray
+                val child = list.dataVector as Float8Vector
+                values.forEachIndexed { i, v -> child.setSafe(start + i, v) }
+                list.endValue(rowIndex, values.size)
+            }
+            PrimitiveArrayKind.FLOAT -> {
+                val values = value as FloatArray
+                val child = list.dataVector as Float4Vector
+                values.forEachIndexed { i, v -> child.setSafe(start + i, v) }
+                list.endValue(rowIndex, values.size)
+            }
+            PrimitiveArrayKind.INT -> {
+                val values = value as IntArray
+                val child = list.dataVector as IntVector
+                values.forEachIndexed { i, v -> child.setSafe(start + i, v) }
+                list.endValue(rowIndex, values.size)
+            }
+            PrimitiveArrayKind.LONG -> {
+                val values = value as LongArray
+                val child = list.dataVector as BigIntVector
+                values.forEachIndexed { i, v -> child.setSafe(start + i, v) }
+                list.endValue(rowIndex, values.size)
+            }
+        }
+    }
+}

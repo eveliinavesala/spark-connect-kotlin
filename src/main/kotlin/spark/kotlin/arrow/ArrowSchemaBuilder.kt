@@ -9,6 +9,7 @@ import org.apache.arrow.vector.types.TimeUnit
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.types.pojo.FieldType
+import org.apache.spark.sql.types.DataTypes
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -94,6 +95,25 @@ private fun resolveArrowFieldMappingInternal(
     kType: KType,
 ): ArrowFieldMapping {
     val kClass = kType.jvmErasure
+
+    // Primitive arrays (DoubleArray/FloatArray/IntArray/LongArray): Kotlin
+    // primitive arrays have NO generic element type argument, so they miss the
+    // generic branch below entirely. They map to a ListVector with a
+    // non-nullable PRIMITIVE-typed child — Spark sees a plain ArrayType, i.e.
+    // exactly what List<Double> would produce, but without per-element boxing.
+    PrimitiveArrayKind.of(kClass)?.let { kind ->
+        val childType =
+            when (kind) {
+                PrimitiveArrayKind.DOUBLE -> ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE)
+                PrimitiveArrayKind.FLOAT -> ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.SINGLE)
+                PrimitiveArrayKind.INT -> ArrowType.Int(32, true)
+                PrimitiveArrayKind.LONG -> ArrowType.Int(64, true)
+            }
+        val listFieldType = if (kType.isMarkedNullable) FieldType.nullable(ArrowType.List()) else FieldType.notNullable(ArrowType.List())
+        val childField = Field("element", FieldType.notNullable(childType), null)
+        val field = Field(name, listFieldType, listOf(childField))
+        return ArrowFieldMapping(field, PrimitiveArrayFieldWriter(kind))
+    }
 
     // Exclude ByteArray: unlike Array<T>, it has no generic element type.
     if (kClass != ByteArray::class && (kClass.java.isArray || kClass.isSubclassOf(Collection::class))) {
@@ -372,7 +392,7 @@ internal fun applyProvidedSchema(
                     "provided schema is missing field '${arrowField.name}' " +
                         "(supplied: ${providedByName.keys})",
                 )
-        validateSchemaFieldType(arrowField.name, supplied.dataType(), arrowField.type)
+        validateSchemaFieldType(arrowField.name, supplied.dataType(), arrowField.type, arrowField.children.firstOrNull()?.type)
         val adjustedFieldType =
             if (supplied.nullable()) {
                 FieldType.nullable(arrowField.type)
@@ -406,6 +426,7 @@ private fun validateSchemaFieldType(
     fieldName: String,
     supplied: org.apache.spark.sql.types.DataType,
     actual: ArrowType,
+    actualChildType: ArrowType? = null,
 ) {
     fun fail(expected: String): Nothing =
         error(
@@ -428,7 +449,37 @@ private fun validateSchemaFieldType(
                 fail("Arrow Decimal(${DECIMAL_PRECISION}, ${DECIMAL_SCALE})")
             }
         }
-        is org.apache.spark.sql.types.ArrayType -> if (actual !is ArrowType.List) fail("an Arrow List")
+        is org.apache.spark.sql.types.ArrayType -> {
+            if (actual !is ArrowType.List) fail("an Arrow List")
+            // If the Kotlin side resolved a primitive-child List (DoubleArray &
+            // friends), check the ELEMENT type too, not just the List wrapper —
+            // otherwise an ArrayType(IntegerType) would be accepted for a
+            // DoubleArray column. Only fires for primitive-typed children;
+            // List<String>/List<ComplexStruct> children are not element-checked.
+            actualChildType?.let { child ->
+                val expectedElement: org.apache.spark.sql.types.DataType? =
+                    when (child) {
+                        is ArrowType.FloatingPoint ->
+                            if (child.precision == org.apache.arrow.vector.types.FloatingPointPrecision.SINGLE) {
+                                DataTypes.FloatType
+                            } else {
+                                DataTypes.DoubleType
+                            }
+                        is ArrowType.Int ->
+                            when (child.bitWidth) {
+                                32 -> DataTypes.IntegerType
+                                64 -> DataTypes.LongType
+                                16 -> DataTypes.ShortType
+                                8 -> DataTypes.ByteType
+                                else -> null
+                            }
+                        else -> null
+                    }
+                if (expectedElement != null && expectedElement != supplied.elementType()) {
+                    fail("an Arrow List of ${child} (Kotlin primitive array element)")
+                }
+            }
+        }
         is org.apache.spark.sql.types.MapType -> if (actual !is ArrowType.Map) fail("an Arrow Map")
         is org.apache.spark.sql.types.StructType -> if (actual !is ArrowType.Struct) fail("an Arrow Struct")
         else ->
