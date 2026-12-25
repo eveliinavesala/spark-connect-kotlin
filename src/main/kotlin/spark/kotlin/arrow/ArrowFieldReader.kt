@@ -13,10 +13,12 @@ import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.SmallIntVector
 import org.apache.arrow.vector.TimeStampMicroTZVector
 import org.apache.arrow.vector.TinyIntVector
+import org.apache.arrow.vector.VarBinaryVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.complex.ListVector
 import org.apache.arrow.vector.complex.MapVector
 import org.apache.arrow.vector.complex.StructVector
+import java.lang.reflect.Constructor
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
@@ -135,7 +137,7 @@ private class InstantFieldValueReader(
 
 /** Reads Arrow binary values as [ByteArray], requiring no character decoding. */
 private class ByteArrayFieldValueReader(
-    private val vector: org.apache.arrow.vector.VarBinaryVector,
+    private val vector: VarBinaryVector,
     private val assumeNonNull: Boolean = false,
 ) : ArrowFieldValueReader {
     override fun read(rowIndex: Int): Any? = if (!assumeNonNull && vector.isNull(rowIndex)) null else vector.get(rowIndex)
@@ -285,16 +287,16 @@ private class ListFieldValueReader(
 
 /**
  * Reconstructs a Pair, Triple, or data class from its struct children.
- * Positional invocation is used when all children are present; [kotlin.reflect.KFunction.callBy]
+ * Positional invocation is used when all children are present; [KFunction.callBy]
  * omits absent children with defaults so Kotlin can supply those values.
  */
 private class StructFieldValueReader(
     private val vector: StructVector,
-    private val parameters: List<kotlin.reflect.KParameter>,
+    private val parameters: List<KParameter>,
     private val childReaders: List<ArrowFieldValueReader?>,
-    private val constructor: kotlin.reflect.KFunction<*>,
+    private val constructor: KFunction<*>,
     /** Enables direct positional construction when compatible; incompatible signatures use kotlin-reflect. */
-    private val javaConstructor: java.lang.reflect.Constructor<*>?,
+    private val javaConstructor: Constructor<*>?,
 ) : ArrowFieldValueReader {
     private val hasMissingOptionals = childReaders.any { it == null }
     private val invoke = constructorInvokerOf(constructor, javaConstructor)
@@ -324,6 +326,7 @@ private class StructFieldValueReader(
  * Returns child names and types used to resolve struct readers.
  * Matching encoder field names makes name-based decoding independent of physical column order;
  * tuple types come from [targetType] to retain their concrete generic arguments.
+ * Recursive target types are rejected by [resolveFieldReader] because Arrow schemas must be finite.
  */
 private fun structChildTypes(
     targetClass: KClass<*>,
@@ -343,24 +346,22 @@ private fun structChildTypes(
             constructor.parameters.map { it.name!! to it.type }
         }
     }
-// Reject recursive target types because Arrow schemas must be finite.
 
 /**
  * Constructor metadata shared by nested struct/Pair/Triple decoding.
  *
  * Caches only cheap, vector-independent reflection work: the resolved [constructor],
- * its [parameters], the pre-positional [constructorInvoker], the compatible [javaConstructor]
+ * its [parameters], the positional [constructorInvoker], the compatible [javaConstructor]
  * (null falls back to kotlin-reflect), and the [structChildTypes] name/type list.
  *
- * NOT cached: vectors, per-batch `ArrowFieldValueReader` instances, child readers,
- * and any nullability information derived from a batch (`nullCount` of a vector),
- * since those differ per batch even for the same Kotlin type.
+ * Per-batch state (vectors, child readers, nullability) is intentionally not cached,
+ * because it differs per batch even for the same Kotlin type.
  */
 private data class ResolvedNestedConstructor(
     val constructor: KFunction<*>,
     val constructorInvoker: (Array<Any?>) -> Any?,
     val parameters: List<KParameter>,
-    val javaConstructor: java.lang.reflect.Constructor<*>?,
+    val javaConstructor: Constructor<*>?,
     val structChildTypes: List<Pair<String, KType>>,
 )
 
@@ -377,7 +378,7 @@ private data class ResolvedSealedLeafMetadata(
     val objectInstance: Any?,
     val constructor: KFunction<*>?,
     val parameters: List<KParameter>,
-    val javaConstructor: java.lang.reflect.Constructor<*>?,
+    val javaConstructor: Constructor<*>?,
     val constructorInvoker: (Array<Any?>) -> Any?,
 )
 
@@ -497,11 +498,21 @@ private fun resolveFieldReaderInternal(
         return when (kind) {
             PrimitiveArrayKind.DOUBLE -> {
                 require(child is Float8Vector) { "${targetClass.simpleName} expected Float8Vector child, got ${child::class.simpleName}" }
-                PrimitiveDoubleArrayValueReader(vector, child, assumeRowNonNull = vector.nullCount == 0, assumeElementsNonNull = childNonNull)
+                PrimitiveDoubleArrayValueReader(
+                    vector,
+                    child,
+                    assumeRowNonNull = vector.nullCount == 0,
+                    assumeElementsNonNull = childNonNull,
+                )
             }
             PrimitiveArrayKind.FLOAT -> {
                 require(child is Float4Vector) { "${targetClass.simpleName} expected Float4Vector child, got ${child::class.simpleName}" }
-                PrimitiveFloatArrayValueReader(vector, child, assumeRowNonNull = vector.nullCount == 0, assumeElementsNonNull = childNonNull)
+                PrimitiveFloatArrayValueReader(
+                    vector,
+                    child,
+                    assumeRowNonNull = vector.nullCount == 0,
+                    assumeElementsNonNull = childNonNull,
+                )
             }
             PrimitiveArrayKind.INT -> {
                 require(child is IntVector) { "${targetClass.simpleName} expected IntVector child, got ${child::class.simpleName}" }
@@ -592,7 +603,7 @@ private fun resolveFieldReaderInternal(
                     if (paramReaders.any { it == null }) {
                         // Omit absent defaults so callBy can keep Kotlin's default substitution.
                         metadata.label to { rowIndex: Int ->
-                            val args = LinkedHashMap<kotlin.reflect.KParameter, Any?>(parameters.size)
+                            val args = LinkedHashMap<KParameter, Any?>(parameters.size)
                             for (i in parameters.indices) {
                                 val reader = paramReaders[i]
                                 if (reader != null) args[parameters[i]] = reader.read(rowIndex)
@@ -701,7 +712,7 @@ private fun resolveFieldReaderInternal(
     }
 
     if (targetClass == ByteArray::class) {
-        require(vector is org.apache.arrow.vector.VarBinaryVector) {
+        require(vector is VarBinaryVector) {
             "ByteArray target expected an Arrow VarBinaryVector, got ${vector::class.simpleName}"
         }
         return ByteArrayFieldValueReader(vector, vector.nullCount == 0)
@@ -797,11 +808,10 @@ private fun resolveFieldReaderInternal(
 }
 
 // ---------------------------------------------------------------------------
-// Primitive arrays (D1): unboxed element loops from the child vector. Row
-// null -> null (when the row itself is nullable); a NULL ELEMENT in the
-// child is an error naming the column/row (Kotlin primitive arrays cannot
-// represent nulls). Null-checks elided per-vector when the vector reports no
-// nulls (nullCount == 0), mirroring the scalar readers' batch-level specialization.
+// Primitive arrays: read elements directly from the child vector into a
+// primitive array without boxing. Null rows return null when allowed; null
+// child elements fail because Kotlin primitive arrays cannot contain nulls.
+// Null checks are skipped for vectors whose batch reports no nulls.
 // ---------------------------------------------------------------------------
 
 private class PrimitiveDoubleArrayValueReader(

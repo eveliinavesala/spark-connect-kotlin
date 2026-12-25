@@ -5,6 +5,7 @@ import org.apache.spark.sql.Dataset
 import org.apache.spark.sql.Row
 import org.apache.arrow.vector.VarCharVector
 import org.apache.spark.sql.SparkSession
+import java.lang.reflect.Constructor
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 import kotlin.reflect.KFunction
@@ -30,7 +31,7 @@ internal class ResolvedConstructor<T>(
     val parameters: List<KParameter>,
     val paramNames: List<String>,
     /** JVM constructor used to avoid kotlin-reflect argument mapping when its signature is compatible. */
-    val javaConstructor: java.lang.reflect.Constructor<T>?,
+    val javaConstructor: Constructor<T>?,
 )
 
 private val decoderCache = ConcurrentHashMap<KType, ResolvedConstructor<*>>()
@@ -56,7 +57,7 @@ internal fun rejectVarargConstructor(
  * Value-class signatures and varargs return null so callers can preserve Kotlin invocation semantics
  * through kotlin-reflect instead of passing an incompatible positional argument array.
  */
-internal fun <T> KFunction<T>.fastJavaConstructor(): java.lang.reflect.Constructor<T>? =
+internal fun <T> KFunction<T>.fastJavaConstructor(): Constructor<T>? =
     javaConstructor
         ?.takeIf { it.parameterCount == parameters.size && parameters.none { p -> p.isVararg } }
         ?.also { it.isAccessible = true }
@@ -71,7 +72,7 @@ internal fun <T> KFunction<T>.fastJavaConstructor(): java.lang.reflect.Construct
  */
 internal fun constructorInvokerOf(
     kFunction: KFunction<*>,
-    javaConstructor: java.lang.reflect.Constructor<*>?,
+    javaConstructor: Constructor<*>?,
 ): (Array<Any?>) -> Any? =
     if (javaConstructor != null) {
         { args ->

@@ -448,7 +448,7 @@ internal class SealedClassFieldWriter(
  * are encoded as `ArrowType.List` with a non-nullable child ("element"), NOT via
  * the generic List<*> path: Kotlin primitive arrays are neither Iterable nor
  * `Array<*>`, and boxing every element into Any? would defeat the entire
- * point (D1: embeddings/feature vectors without per-element boxing).
+ * point of avoiding per-element boxing for numeric vectors.
  * The child type matches the primitive exactly (Float8/Float4/Int32/Int64), so
  * Spark sees a normal ArrayType(DoubleType/FloatType/IntegerType/LongType).
  */
@@ -470,7 +470,7 @@ internal class PrimitiveArrayFieldWriter(
     private val kind: PrimitiveArrayKind,
 ) : ArrowFieldWriter {
     override fun write(
-        vector: org.apache.arrow.vector.FieldVector,
+        vector: FieldVector,
         rowIndex: Int,
         value: Any?,
     ) {

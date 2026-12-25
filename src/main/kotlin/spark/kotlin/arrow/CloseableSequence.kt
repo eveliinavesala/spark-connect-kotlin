@@ -34,7 +34,8 @@ class CloseableSequence<T : Any>
         /** Releases the active iterator, if present; repeated calls are idempotent. */
         override fun close() {
             active?.close()
-        }    }
+        }
+    }
 
 /**
  * Iterates one Spark response stream with its Arrow allocator and IPC reader.
