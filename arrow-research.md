@@ -393,14 +393,24 @@ package must be designed for them explicitly rather than assumed covered.
 - **D6 — Benchmark coverage**: add a vector-payload workload (e.g. 1k rows × 1024-float embeddings)
   to the benchmark suite so this class has its own numbers — tabular CSVs say nothing about it.
 
+### D5 — Vector UDT mapping decision (DECIDED 2026-12-25)
+Plain `DoubleArray`/`FloatArray` map to Spark `ArrayType` (ListVector, primitive children) — NOT to ML VectorUDT.
+VectorUDT holds sparse/dense discriminator + size/indices/values metadata that a bare primitive array has no
+use for, and UDT changes the Spark-side column type (breaks plain ArrayType semantics and Spark SQL functions).
+VectorUDT stays opt-in via a future explicit wrapper type only (e.g. `@Serializable @Vector`-annotated class
+or `MlVector` wrapper); never inferred from a bare DoubleArray. Decode side already handles Vector UDT
+(ml ArrowBatchDecoder); that path is unchanged.
+
 ### Sequencing
-D1 → D6 (measure) → D2 → D3. D5 is a design decision to make alongside D1. D1 is the ML-relevant
-arrow feature; invocation work is done for tabular and does not need revisiting for this class.
+D1 → D6 (measure) → D2 is BLOCKED (see F11) → D3 (zero-copy, now higher priority). D5 closed as above.
 
 ---
 
 ## 9. What this agenda deliberately does not cover
 - `spark.kotlin.reflect`/`serialization` (thesis backends): baselines only.
 - ML-specific silent-correctness work: `ml-research.md` (but note N2's fix pattern is shared with ML O1).
-| 2026-12-20 | **F11 BLOCKED — multi-batch LocalRelation rejected by server** | reverted (uncommitted) | 25k rows encoded; server returned only first 8,192. ArrowStreamWriter multi-batch stream either mis-formed by us or unsupported by Spark's localRelation reader — not yet root-caused; needs server-side check before any batching attempt | F11 removed from active agenda; single-batch + F5 pre-sizing retained as current best |
+| 2026-12-25 | D1 Primitive arrays FIXED | `1d57854` | full arrow suite green; `PrimitiveArrayTest` (9 tests) | DoubleArray/FloatArray/IntArray/LongArray as ListVector with Float8/Float4/Int32/Int64 children; optional provided-schema element-type validation (ArrayType(IntegerType) rejected for DoubleArray); Int32-overflow guard |
+| 2026-12-25 | D6 vector-payload benchmark LANDED | `620fb40` | 3 runs, CSVs committed (`vector-payload-benchmark-*`) | 1k rows × 1024-dim embeddings round-trip. Primitive DoubleArray beats `List<Double>` in 2 of 3 runs (~220–245ms vs ~285–353ms; first run was noise, 244 vs 232). Allocation savings not yet measured directly — D6 covers wall-clock only |
+| 2026-12-25 | B6 (F11) Batched encoding BLOCKED | reverted uncommitted | 25k-row round trip returned only 8,192 rows | Spark's localRelation Arrow path consumes a single record batch — multi-batch localRelation streams are not decoded. F11 impossible as designed. Alternative: server-side multi-batch support needed, or accept single-batch + D3 zero-copy. No code merged |
+
 | 2026-12-20 | D5 decided (partially) | — | ML Vector UDT decode shape already known (struct `type`/`size`/`indices`/`values`) | Plain DoubleArray/FloatArray -> Spark `ArrayType` (ListVector), never UDT implicitly. UDT only via explicit opt-in wrapper (future); D1 implements the ArrayType mapping |
