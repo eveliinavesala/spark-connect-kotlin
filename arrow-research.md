@@ -402,3 +402,5 @@ arrow feature; invocation work is done for tabular and does not need revisiting 
 ## 9. What this agenda deliberately does not cover
 - `spark.kotlin.reflect`/`serialization` (thesis backends): baselines only.
 - ML-specific silent-correctness work: `ml-research.md` (but note N2's fix pattern is shared with ML O1).
+| 2026-12-20 | **F11 BLOCKED — multi-batch LocalRelation rejected by server** | reverted (uncommitted) | 25k rows encoded; server returned only first 8,192. ArrowStreamWriter multi-batch stream either mis-formed by us or unsupported by Spark's localRelation reader — not yet root-caused; needs server-side check before any batching attempt | F11 removed from active agenda; single-batch + F5 pre-sizing retained as current best |
+| 2026-12-20 | D5 decided (partially) | — | ML Vector UDT decode shape already known (struct `type`/`size`/`indices`/`values`) | Plain DoubleArray/FloatArray -> Spark `ArrayType` (ListVector), never UDT implicitly. UDT only via explicit opt-in wrapper (future); D1 implements the ArrayType mapping |
