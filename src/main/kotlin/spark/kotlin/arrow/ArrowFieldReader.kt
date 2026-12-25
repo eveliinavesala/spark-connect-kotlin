@@ -14,10 +14,16 @@ import org.apache.arrow.vector.SmallIntVector
 import org.apache.arrow.vector.TimeStampMicroTZVector
 import org.apache.arrow.vector.TinyIntVector
 import org.apache.arrow.vector.VarCharVector
+import org.apache.arrow.vector.complex.ListVector
+import org.apache.arrow.vector.complex.MapVector
+import org.apache.arrow.vector.complex.StructVector
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
+import kotlin.reflect.KFunction
+import kotlin.reflect.KParameter
 import kotlin.reflect.KType
 import kotlin.reflect.full.createType
 import kotlin.reflect.full.isSubclassOf
@@ -167,7 +173,7 @@ private class MapEntryFieldValueReader(
  * [entryReader] converts shared child-vector positions into pairs, which are collected into a Kotlin Map.
  */
 private class MapFieldValueReader(
-    private val vector: org.apache.arrow.vector.complex.MapVector,
+    private val vector: MapVector,
     private val entryReader: MapEntryFieldValueReader,
 ) : ArrowFieldValueReader {
     override fun read(rowIndex: Int): Any? {
@@ -187,7 +193,7 @@ private class MapFieldValueReader(
  * Unknown discriminator values throw [IllegalStateException].
  */
 private class SealedClassFieldValueReader(
-    private val vector: org.apache.arrow.vector.complex.StructVector,
+    private val vector: StructVector,
     private val typeReader: ArrowFieldValueReader,
     private val leafFactories: Map<String, (Int) -> Any?>,
 ) : ArrowFieldValueReader {
@@ -264,7 +270,7 @@ private class ValueClassFieldValueReader(
  * A preselected [toTargetCollection] function converts the decoded list without per-row type checks.
  */
 private class ListFieldValueReader(
-    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val vector: ListVector,
     private val elementReader: ArrowFieldValueReader,
     private val toTargetCollection: (List<Any?>) -> Any?,
 ) : ArrowFieldValueReader {
@@ -283,7 +289,7 @@ private class ListFieldValueReader(
  * omits absent children with defaults so Kotlin can supply those values.
  */
 private class StructFieldValueReader(
-    private val vector: org.apache.arrow.vector.complex.StructVector,
+    private val vector: StructVector,
     private val parameters: List<kotlin.reflect.KParameter>,
     private val childReaders: List<ArrowFieldValueReader?>,
     private val constructor: kotlin.reflect.KFunction<*>,
@@ -340,6 +346,111 @@ private fun structChildTypes(
 // Reject recursive target types because Arrow schemas must be finite.
 
 /**
+ * Constructor metadata shared by nested struct/Pair/Triple decoding.
+ *
+ * Caches only cheap, vector-independent reflection work: the resolved [constructor],
+ * its [parameters], the pre-positional [constructorInvoker], the compatible [javaConstructor]
+ * (null falls back to kotlin-reflect), and the [structChildTypes] name/type list.
+ *
+ * NOT cached: vectors, per-batch `ArrowFieldValueReader` instances, child readers,
+ * and any nullability information derived from a batch (`nullCount` of a vector),
+ * since those differ per batch even for the same Kotlin type.
+ */
+private data class ResolvedNestedConstructor(
+    val constructor: KFunction<*>,
+    val constructorInvoker: (Array<Any?>) -> Any?,
+    val parameters: List<KParameter>,
+    val javaConstructor: java.lang.reflect.Constructor<*>?,
+    val structChildTypes: List<Pair<String, KType>>,
+)
+
+/**
+ * Per-leaf metadata for sealed-class decoding: the stable [label], optional [objectInstance],
+ * and the reflection machinery (constructor, parameters, invoker) for data leaves.
+ *
+ * NOT cached: the per-batch `fieldReaders`/`paramReaders` built from vectors, the
+ * `presentChildren` mapping (which struct children the current batch's schema contains),
+ * and any nullability derived from the current batch.
+ */
+private data class ResolvedSealedLeafMetadata(
+    val label: String,
+    val objectInstance: Any?,
+    val constructor: KFunction<*>?,
+    val parameters: List<KParameter>,
+    val javaConstructor: java.lang.reflect.Constructor<*>?,
+    val constructorInvoker: (Array<Any?>) -> Any?,
+)
+
+/**
+ * Kotlin type metadata caches for nested decoding.
+ *
+ * Thread-safe via [ConcurrentHashMap] (values are immutable data classes, populated
+ * with `getOrPut`-style atomic `computeIfAbsent` semantics).
+ *
+ * Explicitly NOT cached here: vectors, vector-derived `ArrowFieldValueReader`s,
+ * per-batch child readers, presence sets computed from a batch's schema
+ * (`presentChildren`/`availableChildNames`), and batch nullability (`nullCount`).
+ */
+private val nestedConstructorCache = ConcurrentHashMap<KType, ResolvedNestedConstructor>()
+
+/** Cache for [KClass.allArrowLeafSubclasses] results, keyed by the sealed class type. */
+private val sealedLeavesCache = ConcurrentHashMap<KType, List<KClass<*>>>()
+
+/** Cache for per-leaf sealed metadata, keyed by the leaf class. */
+private val sealedLeafMetadataCache = ConcurrentHashMap<KClass<*>, ResolvedSealedLeafMetadata>()
+
+/**
+ * Resolves (or reuses) constructor metadata for a nested struct/Pair/Triple target.
+ * Errors thrown during resolution (vararg rejection, missing primary constructor)
+ * abort the computation so they are reported on every resolution attempt.
+ */
+private fun resolveNestedConstructor(
+    targetClass: KClass<*>,
+    targetType: KType,
+    normalizedType: KType,
+): ResolvedNestedConstructor = nestedConstructorCache.computeIfAbsent(normalizedType) {
+    val constructor =
+        targetClass.primaryConstructor?.also { it.isAccessible = true }
+            ?.also { rejectVarargConstructor(it, targetClass.simpleName ?: "$targetClass") }
+            ?: error("resolveFieldReader requires a primary constructor on ${targetClass.simpleName}")
+    val javaConstructor = constructor.fastJavaConstructor()
+    ResolvedNestedConstructor(
+        constructor = constructor,
+        constructorInvoker = constructorInvokerOf(constructor, javaConstructor),
+        parameters = constructor.parameters,
+        javaConstructor = javaConstructor,
+        structChildTypes = structChildTypes(targetClass, targetType),
+    )
+}
+
+/** Resolves (or reuses) the list of concrete leaf classes for a sealed target type. */
+private fun resolveSealedLeaves(normalizedType: KType, targetClass: KClass<*>): List<KClass<*>> =
+    sealedLeavesCache.computeIfAbsent(normalizedType) { targetClass.allArrowLeafSubclasses() }
+
+/**
+ * Resolves (or reuses) per-leaf metadata. Object leaves carry no constructor machinery.
+ * The vararg rejection is re-checked on every use so existing error behavior is preserved
+ * even when the metadata itself is already cached.
+ */
+private fun resolveSealedLeafMetadata(leaf: KClass<*>): ResolvedSealedLeafMetadata = sealedLeafMetadataCache.computeIfAbsent(leaf) {
+    val objectInstance = leaf.objectInstance
+    if (objectInstance != null) {
+        ResolvedSealedLeafMetadata(leaf.sealedLabel(), objectInstance, null, emptyList(), null, { _ -> objectInstance })
+    } else {
+        val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
+        val javaConstructor = constructor.fastJavaConstructor()
+        ResolvedSealedLeafMetadata(
+            leaf.sealedLabel(),
+            null,
+            constructor,
+            constructor.parameters,
+            javaConstructor,
+            constructorInvokerOf(constructor, javaConstructor),
+        )
+    }
+}
+
+/**
  * Resolves a reader for [vector] and [targetType] during batch setup.
  * Moving type checks out of row decoding reduces per-row work; recursive targets are rejected
  * because they cannot be represented by a finite Arrow schema.
@@ -378,7 +489,7 @@ private fun resolveFieldReaderInternal(
     // element type argument — resolve against the child vector directly. Kept
     // ahead of the generic Array branch for the same reason ByteArray is.
     PrimitiveArrayKind.of(targetClass)?.let { kind ->
-        require(vector is org.apache.arrow.vector.complex.ListVector) {
+        require(vector is ListVector) {
             "${targetClass.simpleName} target expected an Arrow ListVector, got ${vector::class.simpleName}"
         }
         val child = vector.dataVector
@@ -405,7 +516,7 @@ private fun resolveFieldReaderInternal(
 
     // ByteArray has no element type; it uses a dedicated branch below.
     if (targetClass != ByteArray::class && (targetClass.java.isArray || targetClass.isSubclassOf(Collection::class))) {
-        require(vector is org.apache.arrow.vector.complex.ListVector) {
+        require(vector is ListVector) {
             "List/Set/Array target ${targetClass.simpleName} expected an Arrow ListVector, got ${vector::class.simpleName}"
         }
         val elementType =
@@ -422,22 +533,23 @@ private fun resolveFieldReaderInternal(
     }
 
     if (targetClass.isSubclassOf(Map::class)) {
-        require(vector is org.apache.arrow.vector.complex.MapVector) {
+        require(vector is MapVector) {
             "Map target ${targetClass.simpleName} expected an Arrow MapVector, got ${vector::class.simpleName}"
         }
         val keyType = targetType.arguments[0].type ?: error("could not resolve the key type for Map target ${targetClass.simpleName}")
         val valueType = targetType.arguments[1].type ?: error("could not resolve the value type for Map target ${targetClass.simpleName}")
-        val entryStruct = vector.dataVector as org.apache.arrow.vector.complex.StructVector
-        val keyReader = resolveFieldReader(entryStruct.getChild(org.apache.arrow.vector.complex.MapVector.KEY_NAME), keyType)
-        val valueReader = resolveFieldReader(entryStruct.getChild(org.apache.arrow.vector.complex.MapVector.VALUE_NAME), valueType)
+        val entryStruct = vector.dataVector as StructVector
+        val keyReader = resolveFieldReader(entryStruct.getChild(MapVector.KEY_NAME), keyType)
+        val valueReader = resolveFieldReader(entryStruct.getChild(MapVector.VALUE_NAME), valueType)
         return MapFieldValueReader(vector, MapEntryFieldValueReader(keyReader, valueReader))
     }
 
     if (targetClass.isSealed) {
-        require(vector is org.apache.arrow.vector.complex.StructVector) {
+        require(vector is StructVector) {
             "Sealed class target ${targetClass.simpleName} expected an Arrow StructVector, got ${vector::class.simpleName}"
         }
-        val leaves = targetClass.allArrowLeafSubclasses()
+        val normalizedType = targetType.jvmErasure.let { it.createType(targetType.arguments, nullable = false) }
+        val leaves = resolveSealedLeaves(normalizedType, targetClass)
         val leafProperties = sealedLeafProperties(targetClass, leaves)
         val fieldNames = leafProperties.map { it.name }
         val presentChildren = vector.field.children.map { it.name }.toSet()
@@ -452,24 +564,26 @@ private fun resolveFieldReaderInternal(
             }
         val typeReader = StringFieldValueReader(vector.getChild("_type") as VarCharVector, vector.nullCount == 0)
 
-        // Object leaves have no constructor to parameterize.
+        // Metadata (label, object instance, constructor, invoker) comes from the cache;
+        // paramReaders are rebuilt per batch because they depend on this batch's vectors.
         val leafFactories: Map<String, (Int) -> Any?> =
             leaves.associate { leaf ->
-                val objectInstance = leaf.objectInstance
+                val metadata = resolveSealedLeafMetadata(leaf)
+                val objectInstance = metadata.objectInstance
                 if (objectInstance != null) {
-                    leaf.sealedLabel() to { _: Int -> objectInstance }
+                    metadata.label to { _: Int -> objectInstance }
                 } else {
-                    val constructor = leaf.primaryConstructor!!.also { it.isAccessible = true }
-                    rejectVarargConstructor(constructor, "nested sealed leaf ${leaf.sealedLabel()}")
-                    val javaConstructor = constructor.fastJavaConstructor()
-                    val invoke = constructorInvokerOf(constructor, javaConstructor)
-                    val parameters = constructor.parameters
+                    val constructor = metadata.constructor!!
+                    // Re-checked per resolution so cached metadata never hides this error.
+                    rejectVarargConstructor(constructor, "nested sealed leaf ${metadata.label}")
+                    val invoke = metadata.constructorInvoker
+                    val parameters = metadata.parameters
                     val paramReaders: List<ArrowFieldValueReader?> =
                         parameters.map { param ->
                             val reader = fieldReaders[fieldNames.indexOf(param.name)]
                             if (reader == null && !param.isOptional) {
                                 error(
-                                    "sealed leaf ${leaf.sealedLabel()}: required struct child '${param.name}' is missing " +
+                                    "sealed leaf ${metadata.label}: required struct child '${param.name}' is missing " +
                                         "from the actual data and declares no default value. Children present: $presentChildren",
                                 )
                             }
@@ -477,7 +591,7 @@ private fun resolveFieldReaderInternal(
                         }
                     if (paramReaders.any { it == null }) {
                         // Omit absent defaults so callBy can keep Kotlin's default substitution.
-                        leaf.sealedLabel() to { rowIndex: Int ->
+                        metadata.label to { rowIndex: Int ->
                             val args = LinkedHashMap<kotlin.reflect.KParameter, Any?>(parameters.size)
                             for (i in parameters.indices) {
                                 val reader = paramReaders[i]
@@ -488,7 +602,7 @@ private fun resolveFieldReaderInternal(
                     } else {
                         // Reuse one positional argument array per leaf.
                         val callArgs = arrayOfNulls<Any?>(paramReaders.size)
-                        leaf.sealedLabel() to { rowIndex: Int ->
+                        metadata.label to { rowIndex: Int ->
                             for (i in paramReaders.indices) {
                                 callArgs[i] = paramReaders[i]!!.read(rowIndex)
                             }
@@ -501,15 +615,16 @@ private fun resolveFieldReaderInternal(
     }
 
     if (targetClass == Pair::class || targetClass == Triple::class || targetClass.isData) {
-        require(vector is org.apache.arrow.vector.complex.StructVector) {
+        require(vector is StructVector) {
             "${targetClass.simpleName} target expected an Arrow StructVector, got ${vector::class.simpleName}"
         }
-        val children = structChildTypes(targetClass, targetType)
-        val constructor =
-            targetClass.primaryConstructor?.also { it.isAccessible = true }
-                ?.also { rejectVarargConstructor(it, targetClass.simpleName ?: "$targetClass") }
-                ?: error("resolveFieldReader requires a primary constructor on ${targetClass.simpleName}")
-        val parameters = constructor.parameters
+        // Metadata (constructor, parameters, child-name/type list) is cached per normalized type;
+        // child readers and this batch's available-child set are rebuilt per batch.
+        val normalizedType = targetType.jvmErasure.let { it.createType(targetType.arguments, nullable = false) }
+        val resolved = resolveNestedConstructor(targetClass, targetType, normalizedType)
+        val children = resolved.structChildTypes
+        val constructor = resolved.constructor
+        val parameters = resolved.parameters
         val availableChildNames =
             vector.field.children
                 .map { it.name }
@@ -542,7 +657,7 @@ private fun resolveFieldReaderInternal(
             childReaders,
             constructor,
             // null falls back to KFunction.call.
-            constructor.fastJavaConstructor(),
+            resolved.javaConstructor,
         )
     }
 
@@ -690,7 +805,7 @@ private fun resolveFieldReaderInternal(
 // ---------------------------------------------------------------------------
 
 private class PrimitiveDoubleArrayValueReader(
-    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val vector: ListVector,
     private val child: Float8Vector,
     private val assumeRowNonNull: Boolean,
     private val assumeElementsNonNull: Boolean,
@@ -711,7 +826,7 @@ private class PrimitiveDoubleArrayValueReader(
 }
 
 private class PrimitiveFloatArrayValueReader(
-    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val vector: ListVector,
     private val child: Float4Vector,
     private val assumeRowNonNull: Boolean,
     private val assumeElementsNonNull: Boolean,
@@ -732,7 +847,7 @@ private class PrimitiveFloatArrayValueReader(
 }
 
 private class PrimitiveIntArrayValueReader(
-    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val vector: ListVector,
     private val child: IntVector,
     private val assumeRowNonNull: Boolean,
     private val assumeElementsNonNull: Boolean,
@@ -753,7 +868,7 @@ private class PrimitiveIntArrayValueReader(
 }
 
 private class PrimitiveLongArrayValueReader(
-    private val vector: org.apache.arrow.vector.complex.ListVector,
+    private val vector: ListVector,
     private val child: BigIntVector,
     private val assumeRowNonNull: Boolean,
     private val assumeElementsNonNull: Boolean,

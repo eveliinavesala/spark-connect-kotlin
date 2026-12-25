@@ -15,6 +15,8 @@ import org.apache.arrow.vector.TimeStampMicroTZVector
 import org.apache.arrow.vector.TinyIntVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.complex.ListVector
+import org.apache.arrow.vector.complex.MapVector
+import org.apache.arrow.vector.complex.StructVector
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.nio.charset.StandardCharsets
@@ -268,7 +270,7 @@ internal class StructFieldWriter(
         rowIndex: Int,
         value: Any?,
     ) {
-        val v = vector as org.apache.arrow.vector.complex.StructVector
+        val v = vector as StructVector
         if (value == null) {
             v.setNull(rowIndex)
             return
@@ -367,7 +369,7 @@ internal class MapFieldWriter(
         rowIndex: Int,
         value: Any?,
     ) {
-        val v = vector as org.apache.arrow.vector.complex.MapVector
+        val v = vector as MapVector
         if (value == null) {
             v.setNull(rowIndex)
             return
@@ -406,7 +408,7 @@ internal class SealedClassFieldWriter(
         rowIndex: Int,
         value: Any?,
     ) {
-        val v = vector as org.apache.arrow.vector.complex.StructVector
+        val v = vector as StructVector
         if (value == null) {
             v.setNull(rowIndex)
             return

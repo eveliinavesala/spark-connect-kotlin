@@ -125,17 +125,15 @@ class AllocationLeakTest {
     }
 
     @Test
-    fun `row decoder exception mid-iteration leaves resources for close - then close releases all bytes`() {
+    fun `row decoder exception mid-iteration auto-finishes and releases all allocator bytes`() {
         val iterator = ThrowingIterator(RecordingStream(listOf(responseWith(ipcChunk(listOf(1, 2, 3))))))
 
-        // The exception propagates out of next() without auto-release (per the
-        // CloseableSequence KDoc, partial consumption must be closed explicitly).
+        // The exception propagates out of next(); hasNext()/next() auto-finish on
+        // throwable, releasing every allocated off-heap byte without an explicit close.
         iterator.hasNext()
         assertFailsWith<IllegalStateException> { iterator.next() }
 
-        // Explicit close must still release every allocated off-heap byte.
-        iterator.close()
-
         assertEquals(0L, residualBytes(iterator))
+        assertTrue(iterator.isFinished)
     }
 }

@@ -9,7 +9,12 @@ import org.apache.arrow.vector.types.TimeUnit
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.types.pojo.FieldType
+import org.apache.arrow.vector.complex.MapVector
+import org.apache.spark.sql.types.ArrayType
+import org.apache.spark.sql.types.DataType
 import org.apache.spark.sql.types.DataTypes
+import org.apache.spark.sql.types.MapType
+import org.apache.spark.sql.types.StructType
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -104,8 +109,8 @@ private fun resolveArrowFieldMappingInternal(
     PrimitiveArrayKind.of(kClass)?.let { kind ->
         val childType =
             when (kind) {
-                PrimitiveArrayKind.DOUBLE -> ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE)
-                PrimitiveArrayKind.FLOAT -> ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.SINGLE)
+                PrimitiveArrayKind.DOUBLE -> ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)
+                PrimitiveArrayKind.FLOAT -> ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)
                 PrimitiveArrayKind.INT -> ArrowType.Int(32, true)
                 PrimitiveArrayKind.LONG -> ArrowType.Int(64, true)
             }
@@ -133,8 +138,8 @@ private fun resolveArrowFieldMappingInternal(
     if (kClass.isSubclassOf(Map::class)) {
         val keyType = kType.arguments[0].type ?: error("could not resolve the key type for Map field '$name'")
         val valueType = kType.arguments[1].type ?: error("could not resolve the value type for Map field '$name'")
-        val keyMapping = resolveArrowFieldMapping(org.apache.arrow.vector.complex.MapVector.KEY_NAME, keyType)
-        val valueMapping = resolveArrowFieldMapping(org.apache.arrow.vector.complex.MapVector.VALUE_NAME, valueType)
+        val keyMapping = resolveArrowFieldMapping(MapVector.KEY_NAME, keyType)
+        val valueMapping = resolveArrowFieldMapping(MapVector.VALUE_NAME, valueType)
         // Arrow requires the map key to be non-nullable.
         val nonNullKeyField =
             Field(keyMapping.arrowField.name, FieldType.notNullable(keyMapping.arrowField.type), keyMapping.arrowField.children)
@@ -148,8 +153,8 @@ private fun resolveArrowFieldMappingInternal(
             StructFieldWriter(
                 childNames =
                     listOf(
-                        org.apache.arrow.vector.complex.MapVector.KEY_NAME,
-                        org.apache.arrow.vector.complex.MapVector.VALUE_NAME,
+                        MapVector.KEY_NAME,
+                        MapVector.VALUE_NAME,
                     ),
                 childWriters = listOf(keyMapping.writer, valueMapping.writer),
                 valueExtractors =
@@ -365,7 +370,7 @@ internal fun buildArrowRoot(
 }
 
 /**
- * Applies a caller-supplied Spark [org.apache.spark.sql.types.StructType] to Kotlin-resolved field mappings.
+ * Applies a caller-supplied Spark [StructType] to Kotlin-resolved field mappings.
  * Validation prevents incompatible Spark and Arrow representations, while explicit nullability
  * lets callers express storage constraints beyond Kotlin's type declarations.
  *
@@ -373,7 +378,7 @@ internal fun buildArrowRoot(
  * timestamp, array, map, and struct fields are validated by type family.
  */
 internal fun applyProvidedSchema(
-    providedSchema: org.apache.spark.sql.types.StructType,
+    providedSchema: StructType,
     mappings: List<ArrowFieldMapping>,
 ): List<ArrowFieldMapping> {
     val providedByName = providedSchema.fields().associateBy { it.name() }
@@ -407,7 +412,7 @@ internal fun applyProvidedSchema(
 }
 
 /** Returns the required Arrow type for an atomic Spark type; null delegates compound types to family checks. */
-private fun expectedAtomicArrowType(dataType: org.apache.spark.sql.types.DataType): ArrowType? =
+private fun expectedAtomicArrowType(dataType: DataType): ArrowType? =
     when (dataType) {
         is org.apache.spark.sql.types.IntegerType -> ArrowType.Int(32, true)
         is org.apache.spark.sql.types.LongType -> ArrowType.Int(64, true)
@@ -424,7 +429,7 @@ private fun expectedAtomicArrowType(dataType: org.apache.spark.sql.types.DataTyp
 
 private fun validateSchemaFieldType(
     fieldName: String,
-    supplied: org.apache.spark.sql.types.DataType,
+    supplied: DataType,
     actual: ArrowType,
     actualChildType: ArrowType? = null,
 ) {
@@ -449,7 +454,7 @@ private fun validateSchemaFieldType(
                 fail("Arrow Decimal(${DECIMAL_PRECISION}, ${DECIMAL_SCALE})")
             }
         }
-        is org.apache.spark.sql.types.ArrayType -> {
+        is ArrayType -> {
             if (actual !is ArrowType.List) fail("an Arrow List")
             // If the Kotlin side resolved a primitive-child List (DoubleArray &
             // friends), check the ELEMENT type too, not just the List wrapper —
@@ -457,10 +462,10 @@ private fun validateSchemaFieldType(
             // DoubleArray column. Only fires for primitive-typed children;
             // List<String>/List<ComplexStruct> children are not element-checked.
             actualChildType?.let { child ->
-                val expectedElement: org.apache.spark.sql.types.DataType? =
+                val expectedElement: DataType? =
                     when (child) {
                         is ArrowType.FloatingPoint ->
-                            if (child.precision == org.apache.arrow.vector.types.FloatingPointPrecision.SINGLE) {
+                            if (child.precision == FloatingPointPrecision.SINGLE) {
                                 DataTypes.FloatType
                             } else {
                                 DataTypes.DoubleType
@@ -480,8 +485,8 @@ private fun validateSchemaFieldType(
                 }
             }
         }
-        is org.apache.spark.sql.types.MapType -> if (actual !is ArrowType.Map) fail("an Arrow Map")
-        is org.apache.spark.sql.types.StructType -> if (actual !is ArrowType.Struct) fail("an Arrow Struct")
+        is MapType -> if (actual !is ArrowType.Map) fail("an Arrow Map")
+        is StructType -> if (actual !is ArrowType.Struct) fail("an Arrow Struct")
         else ->
             error(
                 "provided schema field '$fieldName' has unsupported Spark type ${supplied.simpleString()} " +

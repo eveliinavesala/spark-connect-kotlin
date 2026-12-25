@@ -39,7 +39,8 @@ class CloseableSequence<T : Any>
 /**
  * Iterates one Spark response stream with its Arrow allocator and IPC reader.
  * Deferring startup until [hasNext] avoids resource allocation for an uniterated sequence.
- * Exhaustion or [close] releases all resources and closes the response stream to cancel execution.
+ * Exhaustion, a thrown exception during iteration, or [close] releases all resources and closes
+ * the response stream to cancel execution.
  */
 @PublishedApi
 internal abstract class ArrowDecodeIterator<T : Any>(
@@ -75,24 +76,36 @@ internal abstract class ArrowDecodeIterator<T : Any>(
         if (isFinished) return false
         if (!started) start()
         val reader = ipcReader!!
-        // Empty batches carry no rows and are skipped.
-        while (rowIndex >= rowCount) {
-            if (reader.loadNextBatch()) {
-                val root = reader.vectorSchemaRoot
-                rowCount = root.rowCount
-                rowIndex = 0
-                if (rowCount > 0) rowDecoder = resolveRowDecoder(root)
-            } else {
-                finish()
-                return false
+        try {
+            // Empty batches carry no rows and are skipped.
+            while (rowIndex >= rowCount) {
+                if (reader.loadNextBatch()) {
+                    val root = reader.vectorSchemaRoot
+                    rowCount = root.rowCount
+                    rowIndex = 0
+                    if (rowCount > 0) rowDecoder = resolveRowDecoder(root)
+                } else {
+                    finish()
+                    return false
+                }
             }
+            return true
+        } catch (t: Throwable) {
+            // Decoder resolution or stream loading failed; release all Arrow resources, then rethrow.
+            finish()
+            throw t
         }
-        return true
     }
 
     override fun next(): T {
         if (!hasNext()) throw NoSuchElementException()
-        return rowDecoder!!(rowIndex++)
+        return try {
+            rowDecoder!!(rowIndex++)
+        } catch (t: Throwable) {
+            // Row decoding failed; release all Arrow resources, then rethrow the original exception.
+            finish()
+            throw t
+        }
     }
 
     private fun start() {
