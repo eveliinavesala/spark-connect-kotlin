@@ -1,0 +1,4 @@
+timestamp,payload,workload,n_rows,dims,median_ms,rows_per_sec_median
+20261225_1834,list-double,round-trip,1000,1024,352.6,2835
+20261225_1834,double-array,round-trip,1000,1024,219.9,4546
+20261225_1834,list-double,round-trip,1000,1024,285.5,3502
